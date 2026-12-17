@@ -22,17 +22,68 @@ NodeMCU firmware only. No ESP32 code added/modified. Android app was not modifie
 
 The ESP must be on the same LAN. Do not use `localhost` from the device.
 
-## Backend configuration
-`backend/src/main/resources/application.properties`:
-- `app.esp.bootstrap-key=${ESP_BOOTSTRAP_KEY:change-this-esp-bootstrap-key}`
-- Set a real value, e.g.:
-  ```bash
-  export ESP_BOOTSTRAP_KEY='a-long-random-bootstrap-secret'
-  export DB_URL=... DB_USERNAME=... DB_PASSWORD=... JWT_SECRET=...
-  cd backend && ./gradlew bootRun
-  ```
+## Backend environment configuration
 
-Database: existing Hibernate `ddl-auto=update` adds `d_device_key_hash` column to `hae_devices` automatically. No new table was created.
+The backend uses Spring Boot with environment-variable-driven configuration.
+Sensitive values (database credentials, JWT secret, ESP bootstrap key) are **never**
+hardcoded in source code.
+
+### 1. Create a local `.env`
+
+```bash
+cp .env.example .env
+# Edit .env with your local values
+```
+
+### 2. Run the backend locally
+
+```bash
+# Option A: using the helper script
+chmod +x dev-run.sh
+./dev-run.sh
+
+# Option B: manual
+set -a; source .env; set +a
+cd backend
+./gradlew bootRun
+```
+
+The local profile (`SPRING_PROFILES_ACTIVE=local`) connects to a locally installed
+MySQL instance at `localhost:3306` using database `home_automation`.
+
+### 3. Production (Ubuntu 24.04 Droplet)
+
+Production uses the existing systemd setup:
+- Backend directory: `/opt/HomeAutomationESP/backend`
+- Environment file: `/etc/homeautomation.env` (systemd `EnvironmentFile`)
+- systemd service: `homeautomation`
+- Application JAR: `/opt/homeautomation/app.jar`
+- MySQL database: `home_automation`, user: `ha_user`
+- Public API base URL: `https://64.227.137.101`
+
+Do **not** move production secrets into the repository. Do **not** overwrite
+`/etc/homeautomation.env`. The production profile (`SPRING_PROFILES_ACTIVE=prod`)
+reads all sensitive values from environment variables provided by systemd.
+
+### Environment variables
+
+| Variable | Description | Example |
+|---|---|---|
+| `SPRING_PROFILES_ACTIVE` | Spring profile: `local` or `prod` | `local` |
+| `DB_HOST` | MySQL host | `localhost` |
+| `DB_PORT` | MySQL port | `3306` |
+| `DB_NAME` | MySQL database name | `home_automation` |
+| `DB_USERNAME` | MySQL username | `root` |
+| `DB_PASSWORD` | MySQL password | *(no default)* |
+| `DB_URL` | Full JDBC URL (overrides DB_HOST/PORT/NAME) | *(optional)* |
+| `SERVER_PORT` | Spring Boot server port | `8080` |
+| `JWT_SECRET` | JWT signing secret (min 32 bytes) | *(no default)* |
+| `JWT_EXPIRATION_MS` | JWT expiration in ms | `86400000` |
+| `ESP_BOOTSTRAP_KEY` | ESP device bootstrap shared secret | *(no default)* |
+
+### Database
+Existing Hibernate `ddl-auto=update` adds `d_device_key_hash` column to
+`hae_devices` automatically. No new table was created.
 
 SQL equivalent if you need a manual migration:
 ```sql
@@ -51,4 +102,5 @@ ALTER TABLE hae_devices
 Firmware generates `ESP8266-<MAC-no-colons-uppercase>` from factory MAC at runtime (printed to Serial). Register this exact string as the Device ID in the Android app.
 
 ## Build/test status
-See final response for exact commands and what was/wasn't executed (no Arduino CLI available in this environment, so ESP compile/hardware tests were not executed here).
+Backend: `./gradlew test` → BUILD SUCCESSFUL
+ESP compile: verified with arduino-cli + esp8266 core 3.1.2, ArduinoJson 6.21.5

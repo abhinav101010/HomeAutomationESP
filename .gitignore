@@ -1,41 +1,87 @@
 # =============================================================================
 # HomeAutomationESP - root .gitignore
 # Covers: backend (Spring Boot Gradle), HomeAutomationApp (Android),
-# HomeAutomationESPFile (ESP8266 Arduino)
+# HomeAutomationESPFile (ESP8266 Arduino/PlatformIO)
 # =============================================================================
 
-# --- macOS ---
+# --- Environment and secrets ---
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.env.local
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials/
+
+# --- Java / Gradle ---
+.gradle/
+build/
+out/
+*.class
+*.jar
+*.war
+
+# --- Android / Gradle ---
+.idea/
+local.properties
+.kotlin/
+captures/
+*.iml
+*.apk
+*.aab
+
+# --- IDE and OS ---
 .DS_Store
 .AppleDouble
 .LSOverride
-
-# --- Windows ---
 Thumbs.db
 ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
-
-# --- Editors / IDEs ---
-.idea/
 .vscode/
-*.iml
 *.swp
 *.swo
 *~
+
+# --- Logs and crash dumps ---
+*.log
+logs/
+crash-logs/
+hs_err_pid*
+test-reports/
+coverage/
+
+# --- Generated and temporary files ---
+*.tmp
+*.bak
+*.orig
+*.rej
+*.sql
+*.sql.gz
+*.dump
+
+# Cache directories
+.cache/
+.terraform/
 
 # =============================================================================
 # Backend (Spring Boot, Gradle)
 # =============================================================================
 backend/.gradle/
+backend/bin/
 backend/build/
 backend/out/
 backend/*.log
 backend/*.iml
 backend/gradlew.bat
-# Do NOT ignore: backend/gradlew, backend/gradle/wrapper/* (wrapper is committed)
-backend/.gradle/
 backend/captures/
 backend/.externalNativeBuild/
+
+# Keep: backend/gradlew, backend/gradle/wrapper/* (wrapper is committed)
 
 # =============================================================================
 # Android app (Gradle Kotlin DSL)
@@ -55,28 +101,22 @@ HomeAutomationApp/app/.gradle/
 # Keystore / signing files (never commit)
 *.jks
 *.keystore
-*.key
 *.pk8
 *.pepk
 *.google-services.json
 */google-services.json
 
-# Sensitive environment / secrets
-.env
-*.env
-*.local.properties
-
 # =============================================================================
 # ESP8266 firmware (Arduino CLI / Arduino IDE / PlatformIO)
 # =============================================================================
-HomeAutomationESPFile/**/.arduinoIDE/
-HomeAutomationESPFile/**/build/
-HomeAutomationESPFile/**/.build/
+HomeAutomationESPFile/.pio/
 HomeAutomationESPFile/**/.pio/
 HomeAutomationESPFile/**/.pioenvs/
 HomeAutomationESPFile/**/.piolibdeps/
 HomeAutomationESPFile/**/.piobuild/
-HomeAutomationESPFile/**/.vscode/
+HomeAutomationESPFile/**/.arduinoIDE/
+HomeAutomationESPFile/**/build/
+HomeAutomationESPFile/**/.build/
 HomeAutomationESPFile/**/*.hex
 HomeAutomationESPFile/**/*.bin
 HomeAutomationESPFile/**/*.elf
@@ -85,15 +125,8 @@ HomeAutomationESPFile/**/*.o
 HomeAutomationESPFile/**/*.a
 HomeAutomationESPFile/**/core/
 HomeAutomationESPFile/**/variants/
+HomeAutomationESPFile/**/.vscode/
 
-# Arduino CLI temporary data/download/user dirs (if ever committed)
+# Arduino CLI temporary data/download/user dirs
 .arduino-cli-data/
 arduino-cli.yml
-
-# =============================================================================
-# Generic build artifacts / temp
-# =============================================================================
-*.tmp
-*.bak
-*.orig
-*.rej

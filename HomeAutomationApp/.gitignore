@@ -1,3 +1,4 @@
+# Android app local overrides (supplements root .gitignore)
 *.iml
 .gradle
 /local.properties
@@ -10,6 +11,6 @@
 .DS_Store
 /build
 /captures
-.externalNativeBuild
-.cxx
+/.externalNativeBuild
+/.cxx
 local.properties
