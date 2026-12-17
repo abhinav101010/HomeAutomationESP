@@ -1,0 +1,757 @@
+/*
+ * ESP8266 NodeMCU firmware for HomeAutomation.
+ *
+ * Boards Manager: "esp8266" by ESP8266 Community (tested targeting NodeMCU 1.0 / ESP-12E).
+ * Libraries: ArduinoJson (6.x), ESP8266WiFi, ESP8266HTTPClient, WiFiClient, LittleFS (core).
+ *
+ * Security note: this firmware uses plain HTTP for a trusted development LAN.
+ * For any real deployment behind untrusted networks, use HTTPS.
+ */
+
+#include <ESP8266WiFi.h>
+#include <ESP8266HTTPClient.h>
+#include <WiFiClient.h>
+#include <LittleFS.h>
+#include <ArduinoJson.h>
+#include <string.h>
+
+// -----------------------------------------------------------------------------
+// Central configuration (all user-changeable settings live here)
+// -----------------------------------------------------------------------------
+
+// Device ID generation: prefix + factory MAC (no colons, uppercase).
+static const char *DEVICE_ID_PREFIX = "ESP8266-";
+
+// Backend connection (use the Mac's LAN IP, not localhost, on real hardware).
+static const char *API_BASE_URL = "http://192.168.1.8";
+static const uint16_t API_PORT = 8080;
+static const char *API_CONFIG_PATH_PREFIX = "/api/esp/config/";
+
+// Bootstrap credential. Must match backend property app.esp.bootstrap-key
+// (ESP_BOOTSTRAP_KEY environment variable). Keep out of source control in production.
+static const char *BOOTSTRAP_KEY = "change-this-esp-bootstrap-key";
+
+// Fallback Wi-Fi used when saved credentials fail.
+static const char *FALLBACK_WIFI_SSID = "OPPO F15";
+static const char *FALLBACK_WIFI_PASSWORD = "118118118";
+
+// Four relay GPIOs (NodeMCU labels). Active-low relay modules: ON=LOW, OFF=HIGH.
+static const uint8_t RELAY_PINS[4] = {D1, D4, D6, D7};
+static const uint8_t RELAY_ON_LEVEL = LOW;
+static const uint8_t RELAY_OFF_LEVEL = HIGH;
+
+// Timing (milliseconds).
+static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 20000;
+static const unsigned long WIFI_RECONNECT_TIMEOUT_MS = 20000;
+static const unsigned long WIFI_RETRY_DELAY_MS = 5000;
+static const uint8_t WIFI_MAX_RECONNECT_FAILURES = 3;
+static const unsigned long HTTP_REQUEST_TIMEOUT_MS = 10000;
+static const unsigned long POLL_INTERVAL_MS = 10000;
+
+// Storage.
+static const char *CONFIG_FILE = "/esp_config.json";
+static const char *CONFIG_TEMP_FILE = "/esp_config.json.tmp";
+static const char *CONFIG_BACKUP_FILE = "/esp_config.json.bak";
+static const size_t MAX_CONFIG_SIZE = 2048;
+
+// -----------------------------------------------------------------------------
+// Runtime state
+// -----------------------------------------------------------------------------
+
+enum ConfigFetchResult {
+  CONFIG_FETCH_OK = 0,
+  CONFIG_FETCH_NETWORK_ERROR = 1,
+  CONFIG_FETCH_INVALID_PAYLOAD = 2,
+  CONFIG_FETCH_KEY_REJECTED = 3,
+  CONFIG_FETCH_DEVICE_UNKNOWN = 4
+};
+
+enum WifiTarget {
+  WIFI_TARGET_SAVED = 0,
+  WIFI_TARGET_FALLBACK = 1
+};
+
+/** Ensures HTTPClient::end() runs on every path after a successful begin(). */
+struct HttpClientGuard {
+  explicit HttpClientGuard(HTTPClient &client) : http(client) {}
+  ~HttpClientGuard() { http.end(); }
+  HTTPClient &http;
+};
+
+static String deviceId;
+static String savedSsid;
+static String savedPassword;
+static String savedDeviceKey;
+static String lastStatus = "0000";
+static bool fsMounted = false;
+static bool configFetchPending = true;
+static unsigned long lastPollMs = 0;
+static unsigned long lastWifiAttemptMs = 0;
+static uint8_t reconnectFailures = 0;
+static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
+static bool deviceKeyRejected = false;
+
+// -----------------------------------------------------------------------------
+// Helpers
+// -----------------------------------------------------------------------------
+
+static String generateDeviceId() {
+  String mac = WiFi.macAddress();       // e.g. "A4:CF:12:34:56:78"
+  mac.replace(":", "");
+  mac.toUpperCase();
+  String id;
+  id.reserve(strlen(DEVICE_ID_PREFIX) + mac.length() + 1);
+  id = DEVICE_ID_PREFIX;
+  id += mac;
+  return id;
+}
+
+static bool isValidStatus(const String &status) {
+  if (status.length() != 4) return false;
+  for (int i = 0; i < 4; i++) {
+    char c = status.charAt(i);
+    if (c != '0' && c != '1') return false;
+  }
+  return true;
+}
+
+static void applyDeviceStatus(const String &status) {
+  if (!isValidStatus(status)) {
+    Serial.println(F("[WARN] Invalid status received; keeping last relay state"));
+    return;
+  }
+  lastStatus = status;
+  for (int i = 0; i < 4; i++) {
+    uint8_t level = (status.charAt(i) == '1') ? RELAY_ON_LEVEL : RELAY_OFF_LEVEL;
+    digitalWrite(RELAY_PINS[i], level);
+  }
+  Serial.print(F("[INFO] Relay states applied: "));
+  Serial.println(lastStatus);
+}
+
+static const char *wifiStatusName(wl_status_t status) {
+  switch (status) {
+    case WL_IDLE_STATUS: return "WL_IDLE_STATUS";
+    case WL_NO_SSID_AVAIL: return "WL_NO_SSID_AVAIL";
+    case WL_SCAN_COMPLETED: return "WL_SCAN_COMPLETED";
+    case WL_CONNECTED: return "WL_CONNECTED";
+    case WL_CONNECT_FAILED: return "WL_CONNECT_FAILED";
+    case WL_CONNECTION_LOST: return "WL_CONNECTION_LOST";
+    case WL_DISCONNECTED: return "WL_DISCONNECTED";
+    case WL_NO_SHIELD: return "WL_NO_SHIELD";
+    default: return "WL_UNKNOWN";
+  }
+}
+
+static const char *encryptionTypeName(uint8_t type) {
+  switch (type) {
+    case ENC_TYPE_NONE: return "OPEN";
+    case ENC_TYPE_WEP: return "WEP";
+    case ENC_TYPE_TKIP: return "WPA/PSK (TKIP)";
+    case ENC_TYPE_CCMP: return "WPA2/PSK (CCMP)";
+    case ENC_TYPE_AUTO: return "WPA/WPA2/PSK (AUTO)";
+    default: return "UNKNOWN";
+  }
+}
+
+static void printWifiFailureDiagnostics() {
+  wl_status_t status = WiFi.status();
+  Serial.print(F("[WARN] Wi-Fi status: "));
+  Serial.print(static_cast<int>(status));
+  Serial.print(F(" ("));
+  Serial.print(wifiStatusName(status));
+  Serial.println(')');
+}
+
+static void initRelayPins() {
+  // Write the OFF level before switching to OUTPUT to minimize startup activation.
+  for (int i = 0; i < 4; i++) {
+    digitalWrite(RELAY_PINS[i], RELAY_OFF_LEVEL);
+    pinMode(RELAY_PINS[i], OUTPUT);
+  }
+  Serial.println(F("[INFO] Relays initialized OFF"));
+}
+
+static bool initLittleFs() {
+  // Never format automatically: existing configuration must not be destroyed.
+  if (LittleFS.begin()) {
+    fsMounted = true;
+    return true;
+  }
+  fsMounted = false;
+  Serial.println(F("[ERROR] LittleFS mount failed; existing config was not modified"));
+  return false;
+}
+
+static bool readFileToString(const char *path, String &out) {
+  out = "";
+  if (!fsMounted) return false;
+
+  File file = LittleFS.open(path, "r");
+  if (!file || file.isDirectory()) {
+    Serial.print(F("[WARN] Could not read file: "));
+    Serial.println(path);
+    return false;
+  }
+
+  size_t size = file.size();
+  if (size == 0 || size > MAX_CONFIG_SIZE) {
+    file.close();
+    Serial.println(F("[WARN] Config file size is invalid"));
+    return false;
+  }
+
+  out.reserve(size + 1);
+  size_t bytesRead = 0;
+  while (bytesRead < size && file.available() > 0) {
+    int value = file.read();
+    if (value < 0) break;
+    out += static_cast<char>(value);
+    bytesRead++;
+  }
+  file.close();
+
+  if (bytesRead != size) {
+    Serial.println(F("[WARN] Config file read was incomplete"));
+    return false;
+  }
+  return true;
+}
+
+/** Parses and validates saved/written config JSON. Never logs field values. */
+static bool parseConfigJson(const String &json, String *ssidOut, String *passwordOut,
+                            String *keyOut, String *statusOut) {
+  StaticJsonDocument<1024> doc;
+  DeserializationError err = deserializeJson(doc, json);
+  if (err) {
+    Serial.print(F("[WARN] Config JSON parse failed: "));
+    Serial.println(err.c_str());
+    return false;
+  }
+
+  const char *s = doc["ssid"];
+  const char *p = doc["password"];
+  const char *k = doc["deviceKey"];
+  const char *st = doc["d_status"];
+
+  if (s == nullptr || strlen(s) == 0) {
+    Serial.println(F("[WARN] Config JSON missing SSID"));
+    return false;
+  }
+  if (p == nullptr || strlen(p) == 0) {
+    Serial.println(F("[WARN] Config JSON missing password"));
+    return false;
+  }
+  if (k == nullptr || strlen(k) == 0) {
+    Serial.println(F("[WARN] Config JSON missing device key"));
+    return false;
+  }
+
+  String parsedStatus("0000"); // backward compatibility with configs saved without d_status
+  if (st != nullptr) {
+    String candidate(st);
+    if (!isValidStatus(candidate)) {
+      Serial.println(F("[WARN] Config JSON has invalid d_status"));
+      return false;
+    }
+    parsedStatus = candidate;
+  }
+
+  if (ssidOut != nullptr) *ssidOut = String(s);
+  if (passwordOut != nullptr) *passwordOut = String(p);
+  if (keyOut != nullptr) *keyOut = String(k);
+  if (statusOut != nullptr) *statusOut = parsedStatus;
+  return true;
+}
+
+static bool loadConfig(String &ssid, String &password, String &deviceKey, String &status) {
+  ssid = "";
+  password = "";
+  deviceKey = "";
+  status = "0000";
+
+  if (!fsMounted) return false;
+  if (!LittleFS.exists(CONFIG_FILE)) {
+    Serial.println(F("[INFO] No saved ESP config"));
+    return false;
+  }
+
+  String json;
+  if (!readFileToString(CONFIG_FILE, json)) {
+    Serial.println(F("[WARN] Saved config could not be read"));
+    return false;
+  }
+
+  if (!parseConfigJson(json, &ssid, &password, &deviceKey, &status)) {
+    Serial.println(F("[WARN] Saved config rejected; using fallback Wi-Fi"));
+    ssid = "";
+    password = "";
+    deviceKey = "";
+    status = "0000";
+    return false;
+  }
+  return true;
+}
+
+static bool writeConfigFile(const char *path, const String &json) {
+  if (!fsMounted || json.length() == 0) return false;
+
+  File file = LittleFS.open(path, "w");
+  if (!file) {
+    Serial.print(F("[ERROR] Could not open for write: "));
+    Serial.println(path);
+    return false;
+  }
+
+  size_t written = file.write(reinterpret_cast<const uint8_t *>(json.c_str()), json.length());
+  file.flush();
+  file.close();
+  if (written != json.length()) {
+    Serial.println(F("[ERROR] Config write was incomplete"));
+    LittleFS.remove(path);
+    return false;
+  }
+
+  // Validate what was actually written before accepting it.
+  String verify;
+  String checkSsid, checkPassword, checkKey, checkStatus;
+  if (!readFileToString(path, verify)
+      || !parseConfigJson(verify, &checkSsid, &checkPassword, &checkKey, &checkStatus)) {
+    Serial.println(F("[ERROR] Written config failed validation"));
+    LittleFS.remove(path);
+    return false;
+  }
+  return true;
+}
+
+static bool restoreBackup() {
+  if (!fsMounted || !LittleFS.exists(CONFIG_BACKUP_FILE)) return false;
+  if (LittleFS.rename(CONFIG_BACKUP_FILE, CONFIG_FILE)) {
+    Serial.println(F("[INFO] Previous config restored"));
+    return true;
+  }
+  Serial.println(F("[ERROR] Could not restore previous config"));
+  return false;
+}
+
+static bool saveConfig(const String &ssid, const String &password,
+                       const String &deviceKey, const String &status) {
+  // Never persist empty credentials/keys or an invalid status over valid values.
+  if (ssid.length() == 0 || password.length() == 0 || deviceKey.length() == 0
+      || !isValidStatus(status)) {
+    Serial.println(F("[WARN] Refusing to save empty or invalid config values"));
+    return false;
+  }
+  if (!fsMounted) {
+    Serial.println(F("[WARN] LittleFS not mounted; config not saved"));
+    return false;
+  }
+
+  StaticJsonDocument<1024> doc;
+  doc["ssid"] = ssid;
+  doc["password"] = password;
+  doc["deviceKey"] = deviceKey;
+  doc["d_status"] = status;
+
+  String json;
+  serializeJson(doc, json);
+  if (json.length() == 0) {
+    Serial.println(F("[ERROR] Config serialization failed"));
+    return false;
+  }
+
+  // Write and validate a temporary file first. Existing config stays intact until success.
+  if (!writeConfigFile(CONFIG_TEMP_FILE, json)) {
+    Serial.println(F("[ERROR] Temporary config write failed; existing config kept"));
+    LittleFS.remove(CONFIG_TEMP_FILE);
+    return false;
+  }
+
+  if (LittleFS.exists(CONFIG_BACKUP_FILE) && !LittleFS.remove(CONFIG_BACKUP_FILE)) {
+    Serial.println(F("[WARN] Could not clear stale config backup; existing config kept"));
+    LittleFS.remove(CONFIG_TEMP_FILE);
+    return false;
+  }
+
+  bool hadConfig = LittleFS.exists(CONFIG_FILE);
+  if (hadConfig && !LittleFS.rename(CONFIG_FILE, CONFIG_BACKUP_FILE)) {
+    Serial.println(F("[ERROR] Could not back up existing config; existing config kept"));
+    LittleFS.remove(CONFIG_TEMP_FILE);
+    return false;
+  }
+
+  if (!LittleFS.rename(CONFIG_TEMP_FILE, CONFIG_FILE)) {
+    Serial.println(F("[ERROR] Could not replace config; restoring previous file"));
+    restoreBackup();
+    LittleFS.remove(CONFIG_TEMP_FILE);
+    return false;
+  }
+
+  // Final validation after replacement.
+  String verify;
+  String checkSsid, checkPassword, checkKey, checkStatus;
+  if (!readFileToString(CONFIG_FILE, verify)
+      || !parseConfigJson(verify, &checkSsid, &checkPassword, &checkKey, &checkStatus)) {
+    Serial.println(F("[ERROR] Replaced config failed validation; restoring previous file"));
+    LittleFS.remove(CONFIG_FILE);
+    restoreBackup();
+    return false;
+  }
+
+  if (LittleFS.exists(CONFIG_BACKUP_FILE) && !LittleFS.remove(CONFIG_BACKUP_FILE)) {
+    Serial.println(F("[WARN] Could not remove config backup; keeping it for safety"));
+  }
+
+  Serial.println(F("[INFO] Saved ESP config"));
+  return true;
+}
+
+static bool connectToWifi(const char *ssid, const char *password,
+                          unsigned long timeoutMs, uint8_t target) {
+  if (ssid == nullptr || strlen(ssid) == 0) return false;
+
+  Serial.print(F("[INFO] Connecting to Wi-Fi SSID: "));
+  Serial.println(ssid); // Never print passwords.
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect();
+  delay(300);
+
+  Serial.println(F("[INFO] Scanning Wi-Fi networks (including hidden)..."));
+  int networkCount = WiFi.scanNetworks(false, true);
+  bool ssidFound = false;
+  if (networkCount < 0) {
+    Serial.print(F("[WARN] Wi-Fi scan failed, code: "));
+    Serial.println(networkCount);
+    networkCount = 0;
+  }
+  for (int i = 0; i < networkCount; i++) {
+    String foundSsid = WiFi.SSID(i);
+    bool exactMatch = (strcmp(foundSsid.c_str(), ssid) == 0); // exact, case-sensitive
+    if (exactMatch) ssidFound = true;
+    Serial.print(F("[INFO] Scan["));
+    Serial.print(i);
+    Serial.print(F("] SSID="));
+    if (foundSsid.length() == 0) {
+      Serial.print(F("<empty>"));
+    } else {
+      Serial.print(foundSsid);
+    }
+    Serial.print(F(" | RSSI="));
+    Serial.print(WiFi.RSSI(i));
+    Serial.print(F(" dBm | CH="));
+    Serial.print(WiFi.channel(i));
+    Serial.print(F(" | ENC="));
+    Serial.println(encryptionTypeName(WiFi.encryptionType(i)));
+  }
+  Serial.print(F("[INFO] Total networks detected: "));
+  Serial.println(networkCount);
+  Serial.print(F("[INFO] Exact target SSID found: "));
+  Serial.println(ssidFound ? F("YES") : F("NO"));
+  WiFi.scanDelete();
+
+  WiFi.begin(ssid, password);
+
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) {
+    delay(250);
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    activeWifiTarget = target;
+    reconnectFailures = 0;
+    lastWifiAttemptMs = millis();
+    configFetchPending = true; // immediate fetch, especially after fallback recovery
+    Serial.print(F("[INFO] Wi-Fi connected. SSID: "));
+    Serial.println(WiFi.SSID());
+    Serial.print(F("[INFO] IP address: "));
+    Serial.println(WiFi.localIP().toString());
+    Serial.print(F("[INFO] RSSI (dBm): "));
+    Serial.println(WiFi.RSSI());
+    return true;
+  }
+
+  Serial.print(F("[WARN] Wi-Fi connection failed for SSID: "));
+  Serial.println(ssid);
+  printWifiFailureDiagnostics();
+  return false;
+}
+
+static bool ensureWifiConnected() {
+  if (WiFi.status() == WL_CONNECTED) return true;
+  if (millis() - lastWifiAttemptMs < WIFI_RETRY_DELAY_MS) return false;
+
+  lastWifiAttemptMs = millis();
+  Serial.println(F("[INFO] Wi-Fi disconnected; attempting recovery"));
+
+  if (activeWifiTarget == WIFI_TARGET_FALLBACK) {
+    return connectToWifi(FALLBACK_WIFI_SSID, FALLBACK_WIFI_PASSWORD,
+                         WIFI_RECONNECT_TIMEOUT_MS, WIFI_TARGET_FALLBACK);
+  }
+
+  bool savedAvailable = (savedSsid.length() > 0 && savedPassword.length() > 0);
+  bool reconnected = savedAvailable
+      ? connectToWifi(savedSsid.c_str(), savedPassword.c_str(),
+                      WIFI_RECONNECT_TIMEOUT_MS, WIFI_TARGET_SAVED)
+      : false;
+
+  if (reconnected) return true;
+
+  reconnectFailures++;
+  if (reconnectFailures >= WIFI_MAX_RECONNECT_FAILURES) {
+    reconnectFailures = 0;
+    Serial.println(F("[INFO] Saved Wi-Fi reconnect failed; trying fallback Wi-Fi"));
+    return connectToWifi(FALLBACK_WIFI_SSID, FALLBACK_WIFI_PASSWORD,
+                         WIFI_RECONNECT_TIMEOUT_MS, WIFI_TARGET_FALLBACK);
+  }
+
+  Serial.println(F("[WARN] Wi-Fi recovery attempt failed; will retry later"));
+  return false;
+}
+
+static String buildConfigUrl() {
+  String url;
+  url.reserve(strlen(API_BASE_URL) + 8 + strlen(API_CONFIG_PATH_PREFIX)
+              + deviceId.length() + 1);
+  url = API_BASE_URL;
+  url += ':';
+  url += String(API_PORT);
+  url += API_CONFIG_PATH_PREFIX;
+  url += deviceId;
+  return url;
+}
+
+static bool parseConfigResponse(HTTPClient &http, String &newSsid, String &newPassword,
+                                String &newStatus, String &newDeviceKey) {
+  String payload = http.getString();
+  if (payload.length() == 0) {
+    Serial.println(F("[WARN] Empty config response"));
+    return false;
+  }
+
+  StaticJsonDocument<1024> doc;
+  DeserializationError err = deserializeJson(doc, payload);
+  if (err) {
+    Serial.print(F("[WARN] Malformed config JSON: "));
+    Serial.println(err.c_str());
+    return false;
+  }
+
+  if (!(doc["success"] | false)) {
+    Serial.println(F("[WARN] Backend reported failure"));
+    return false;
+  }
+
+  JsonObject data = doc["data"];
+  if (data.isNull()) {
+    Serial.println(F("[WARN] Missing config data"));
+    return false;
+  }
+
+  const char *id = data["deviceId"];
+  const char *ssid = data["ssid"];
+  const char *pass = data["password"];
+  const char *status = data["d_status"];
+  const char *key = data["deviceKey"];
+
+  if (id == nullptr || strcmp(id, deviceId.c_str()) != 0) {
+    Serial.println(F("[WARN] Config device ID mismatch"));
+    return false;
+  }
+  if (ssid == nullptr || strlen(ssid) == 0) {
+    Serial.println(F("[WARN] Config SSID missing"));
+    return false;
+  }
+  // Reject empty password too: valid saved credentials must never be overwritten by empty fields.
+  if (pass == nullptr || strlen(pass) == 0) {
+    Serial.println(F("[WARN] Config password missing"));
+    return false;
+  }
+  if (status == nullptr || !isValidStatus(String(status))) {
+    Serial.println(F("[WARN] Invalid config switch status"));
+    return false;
+  }
+
+  newSsid = String(ssid);
+  newPassword = String(pass);
+  newStatus = String(status);
+  newDeviceKey = (key != nullptr && strlen(key) > 0) ? String(key) : String("");
+  return true;
+}
+
+static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newPassword,
+                                String &newStatus, String &newDeviceKey) {
+  if (WiFi.status() != WL_CONNECTED) return CONFIG_FETCH_NETWORK_ERROR;
+
+  WiFiClient client;
+  HTTPClient http;
+  http.setTimeout(HTTP_REQUEST_TIMEOUT_MS);
+
+  String url = buildConfigUrl();
+  if (!http.begin(client, url)) {
+    Serial.println(F("[ERROR] Could not start HTTP request"));
+    return CONFIG_FETCH_NETWORK_ERROR;
+  }
+  HttpClientGuard httpGuard(http);
+
+  if (useDeviceKey) {
+    http.addHeader("X-ESP-Device-Key", savedDeviceKey);
+  } else {
+    http.addHeader("X-ESP-Bootstrap-Key", BOOTSTRAP_KEY);
+  }
+
+  int code = http.GET();
+  if (code != 200) {
+    Serial.print(F("[WARN] Config request failed, HTTP code: "));
+    Serial.println(code);
+    if (code == 401) return CONFIG_FETCH_KEY_REJECTED;
+    if (code == 404) return CONFIG_FETCH_DEVICE_UNKNOWN;
+    return CONFIG_FETCH_NETWORK_ERROR;
+  }
+
+  if (!parseConfigResponse(http, newSsid, newPassword, newStatus, newDeviceKey)) {
+    return CONFIG_FETCH_INVALID_PAYLOAD;
+  }
+  return CONFIG_FETCH_OK;
+}
+
+static int fetchDeviceConfig(String &newSsid, String &newPassword,
+                             String &newStatus, String &newDeviceKey) {
+  // Normal polling uses the issued device key and never rotates it.
+  if (savedDeviceKey.length() > 0 && !deviceKeyRejected) {
+    int result = performConfigRequest(true, newSsid, newPassword, newStatus, newDeviceKey);
+    if (result == CONFIG_FETCH_OK) return result;
+    if (result == CONFIG_FETCH_KEY_REJECTED) {
+      deviceKeyRejected = true;
+      Serial.println(F("[WARN] Device key rejected; trying bootstrap recovery"));
+    } else {
+      return result;
+    }
+  }
+
+  // Bootstrap rotates the key; the raw key is returned once and saved below on success.
+  return performConfigRequest(false, newSsid, newPassword, newStatus, newDeviceKey);
+}
+
+static void processConfigResponse(const String &newSsid, const String &newPassword,
+                                  const String &newStatus, const String &newDeviceKey) {
+  String nextSsid = (newSsid.length() > 0) ? newSsid : savedSsid;
+  String nextPassword = (newPassword.length() > 0) ? newPassword : savedPassword;
+  String nextStatus = isValidStatus(newStatus) ? newStatus : lastStatus;
+  String nextKey = (newDeviceKey.length() > 0) ? newDeviceKey : savedDeviceKey;
+
+  if (nextSsid.length() == 0 || nextPassword.length() == 0 || nextKey.length() == 0
+      || !isValidStatus(nextStatus)) {
+    Serial.println(F("[WARN] Incomplete config response ignored"));
+    return;
+  }
+
+  bool credsChanged = (nextSsid != savedSsid || nextPassword != savedPassword);
+  bool keyChanged = (newDeviceKey.length() > 0 && newDeviceKey != savedDeviceKey);
+  bool statusChanged = (nextStatus != lastStatus);
+  bool saveSucceeded = false;
+
+  if (credsChanged || keyChanged || statusChanged) {
+    saveSucceeded = saveConfig(nextSsid, nextPassword, nextKey, nextStatus);
+    if (saveSucceeded) {
+      savedSsid = nextSsid;
+      savedPassword = nextPassword;
+      savedDeviceKey = nextKey;
+      if (newDeviceKey.length() > 0) deviceKeyRejected = false;
+    } else {
+      Serial.println(F("[WARN] Could not persist updated config"));
+    }
+  } else if (newDeviceKey.length() > 0) {
+    deviceKeyRejected = false;
+  }
+
+  if (credsChanged && saveSucceeded) {
+    Serial.println(F("[INFO] Wi-Fi credentials changed; restarting"));
+    delay(100);
+    ESP.restart();
+    return;
+  }
+
+  // Status-only changes update GPIOs immediately, without restart.
+  applyDeviceStatus(nextStatus);
+}
+
+static void pollConfiguration() {
+  String newSsid, newPassword, newStatus, newDeviceKey;
+  int result = fetchDeviceConfig(newSsid, newPassword, newStatus, newDeviceKey);
+
+  if (result == CONFIG_FETCH_OK) {
+    processConfigResponse(newSsid, newPassword, newStatus, newDeviceKey);
+  } else if (result == CONFIG_FETCH_INVALID_PAYLOAD) {
+    Serial.println(F("[WARN] Ignoring invalid configuration payload"));
+  } else if (result == CONFIG_FETCH_DEVICE_UNKNOWN) {
+    Serial.println(F("[WARN] Device is not registered on the backend"));
+  } else {
+    Serial.println(F("[INFO] Backend unavailable; preserving last relay states"));
+  }
+
+  lastPollMs = millis();
+  configFetchPending = false;
+}
+
+// -----------------------------------------------------------------------------
+// Arduino entry points
+// -----------------------------------------------------------------------------
+
+void setup() {
+  Serial.begin(115200);
+  delay(100);
+
+  Serial.print(F("[INFO] Reset reason: "));
+  Serial.println(ESP.getResetReason());
+
+  WiFi.mode(WIFI_STA); // ensure factory Wi-Fi API is active before reading MAC
+  deviceId = generateDeviceId();
+  Serial.print(F("[INFO] Device ID: "));
+  Serial.println(deviceId);
+  Serial.println(F("[INFO] Booting ESP8266 firmware"));
+
+  initRelayPins();
+
+  if (!initLittleFs()) {
+    Serial.println(F("[WARN] Continuing without persistent config"));
+  }
+
+  bool configLoaded = loadConfig(savedSsid, savedPassword, savedDeviceKey, lastStatus);
+  // Restore the last valid status before any network activity; malformed status is never applied.
+  applyDeviceStatus(configLoaded ? lastStatus : String("0000"));
+
+  bool connected = false;
+  if (savedSsid.length() > 0 && savedPassword.length() > 0) {
+    connected = connectToWifi(savedSsid.c_str(), savedPassword.c_str(),
+                              WIFI_CONNECT_TIMEOUT_MS, WIFI_TARGET_SAVED);
+  }
+  if (!connected) {
+    Serial.println(F("[INFO] Trying fallback Wi-Fi"));
+    connected = connectToWifi(FALLBACK_WIFI_SSID, FALLBACK_WIFI_PASSWORD,
+                              WIFI_CONNECT_TIMEOUT_MS, WIFI_TARGET_FALLBACK);
+  }
+  if (!connected) {
+    Serial.println(F("[WARN] No Wi-Fi connection; will retry without rapid looping"));
+  }
+
+  // First poll is due immediately after Wi-Fi becomes available.
+  configFetchPending = true;
+  lastPollMs = 0;
+  lastWifiAttemptMs = millis();
+}
+
+void loop() {
+  if (WiFi.status() != WL_CONNECTED) {
+    if (!ensureWifiConnected()) {
+      delay(200);
+      return;
+    }
+  }
+
+  if (configFetchPending || millis() - lastPollMs >= POLL_INTERVAL_MS) {
+    pollConfiguration();
+  }
+
+  // Lightweight yield to feed WiFi stack / watchdog. No blocking 60s delay.
+  delay(10);
+}
