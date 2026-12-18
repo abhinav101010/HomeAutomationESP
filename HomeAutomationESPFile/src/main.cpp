@@ -5,10 +5,9 @@
  * Libraries: ArduinoJson (6.x), ESP8266WiFi, ESP8266HTTPClient,
  *            WiFiClient, LittleFS (core).
  *
- * Plain HTTP connection to the production backend on port 80.
- * No TLS, no certificate validation, no NTP required for transport.
- * NTP time sync via configTime() is retained for any other functionality
- * that may depend on system time.
+ * Normal device config sync and OTA use the same compile-time environment:
+ * - Production (OTA_USE_HTTPS=1, default): HTTPS with strict TLS validation.
+ * - Local trusted LAN (OTA_USE_HTTPS=0): plain HTTP to the configured local backend.
  */
 
 #include <ESP8266WiFi.h>
@@ -20,6 +19,7 @@
 #include <string.h>
 
 #include "secrets.h"
+#include "ota_update.h"
 
 // -----------------------------------------------------------------------------
 // Central configuration (all user-changeable settings live here)
@@ -28,9 +28,7 @@
 // Device ID generation: prefix + factory MAC (no colons, uppercase).
 static const char *DEVICE_ID_PREFIX = "ESP8266-";
 
-// Backend connection (HTTP, port 80).
-static const char *API_BASE_URL = "http://64.227.137.101";
-static const uint16_t API_PORT = 80;
+// Backend connection is selected by OTA_USE_HTTPS in ota_config.h.
 static const char *API_CONFIG_PATH_PREFIX = "/api/esp/config/";
 
 // Bootstrap credential and fallback Wi-Fi credentials are in secrets.h (gitignored).
@@ -92,7 +90,7 @@ static unsigned long lastWifiAttemptMs = 0;
 static uint8_t reconnectFailures = 0;
 static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
 static bool deviceKeyRejected = false;
-static bool ntpSynced = false;
+static unsigned long lastOtaCheckMs = 0;
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -164,32 +162,6 @@ static void printWifiFailureDiagnostics() {
   Serial.print(F(" ("));
   Serial.print(wifiStatusName(status));
   Serial.println(')');
-}
-
-/**
- * Sync system time via NTP using configTime(). Bounded timeout.
- * Required before any TLS connection so certificate validity can be checked.
- * Call after every (re)connection to Wi-Fi.
- */
-static bool syncNtp(unsigned long timeoutMs) {
-  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-  unsigned long start = millis();
-  time_t now = 0;
-  while (millis() - start < timeoutMs) {
-    now = time(nullptr);
-    if (now > 1510644967) {  // well after ISRG Root X1 validity start (2015-06-04)
-      ntpSynced = true;
-      Serial.print(F("[INFO] NTP synced, epoch: "));
-      Serial.println(now);
-      return true;
-    }
-    delay(500);
-  }
-  ntpSynced = false;
-  Serial.print(F("[WARN] NTP sync timed out after "));
-  Serial.print(timeoutMs);
-  Serial.println(F(" ms"));
-  return false;
 }
 
 static void initRelayPins() {
@@ -611,13 +583,18 @@ static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newP
                                 String &newStatus, String &newDeviceKey) {
   if (WiFi.status() != WL_CONNECTED) return CONFIG_FETCH_NETWORK_ERROR;
 
+#if OTA_USE_HTTPS
+  WiFiClientSecure client;
+  otaConfigureSecureClient(client);
+#else
   WiFiClient client;
+#endif
   HTTPClient http;
   http.setTimeout(HTTP_REQUEST_TIMEOUT_MS);
 
   String url = buildConfigUrl();
   if (!http.begin(client, url)) {
-    Serial.println(F("[ERROR] Could not start HTTP request"));
+    Serial.println(F("[ERROR] Could not start config request"));
     return CONFIG_FETCH_NETWORK_ERROR;
   }
   HttpClientGuard httpGuard(http);
@@ -773,6 +750,7 @@ void setup() {
   // First poll is due immediately after Wi-Fi becomes available.
   configFetchPending = true;
   lastPollMs = 0;
+  lastOtaCheckMs = millis();
   lastWifiAttemptMs = millis();
 }
 
@@ -784,8 +762,19 @@ void loop() {
     }
   }
 
-  if (configFetchPending || millis() - lastPollMs >= POLL_INTERVAL_MS) {
+  unsigned long now = millis();
+  if (configFetchPending || now - lastPollMs >= POLL_INTERVAL_MS) {
     pollConfiguration();
+  }
+
+  if (now - lastOtaCheckMs >= OTA_CHECK_INTERVAL_MS) {
+    const unsigned long otaElapsed = now - lastOtaCheckMs;
+    lastOtaCheckMs = now;
+    Serial.print(F("[OTA][DIAG] 60s OTA scheduler trigger (elapsedMs="));
+    Serial.print(otaElapsed);
+    Serial.println(F(")"));
+    bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
+    otaRunOnce(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
   }
 
   // Lightweight yield to feed WiFi stack / watchdog. No blocking 60s delay.

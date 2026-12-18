@@ -7,15 +7,17 @@ public class EspConfigResponse {
     private String password;
     private String d_status;
     private String deviceKey;
+    private String firmwareVersion;
 
     public EspConfigResponse() {}
 
-    public EspConfigResponse(String deviceId, String ssid, String password, String d_status, String deviceKey) {
+    public EspConfigResponse(String deviceId, String ssid, String password, String d_status, String deviceKey, String firmwareVersion) {
         this.deviceId = deviceId;
         this.ssid = ssid;
         this.password = password;
         this.d_status = d_status;
         this.deviceKey = deviceKey;
+        this.firmwareVersion = firmwareVersion;
     }
 
     public String getDeviceId() { return deviceId; }
@@ -23,4 +25,5 @@ public class EspConfigResponse {
     public String getPassword() { return password; }
     public String getD_status() { return d_status; }
     public String getDeviceKey() { return deviceKey; }
+    public String getFirmwareVersion() { return firmwareVersion; }
 }

@@ -61,7 +61,8 @@ public class EspDeviceService {
                 device.getSsid(),
                 device.getWifiPassword(),
                 device.getStatus(),
-                rawKeyToReturn
+                rawKeyToReturn,
+                device.getFirmwareVersion()
         );
         return ResponseEntity.ok(ApiResponse.ok("Configuration fetched successfully", payload));
     }

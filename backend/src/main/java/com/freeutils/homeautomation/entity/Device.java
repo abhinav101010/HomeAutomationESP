@@ -38,6 +38,10 @@ public class Device {
     @Column(name = "d_device_key_hash", length = 100)
     private String deviceKeyHash;
 
+    /** Installed firmware version reported by the ESP (semver). Null/unknown for legacy devices. */
+    @Column(name = "d_firmware_version", length = 20)
+    private String firmwareVersion;
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
     public String getName() { return name; }
@@ -54,4 +58,6 @@ public class Device {
     public void setStatus(String status) { this.status = status; }
     public String getDeviceKeyHash() { return deviceKeyHash; }
     public void setDeviceKeyHash(String deviceKeyHash) { this.deviceKeyHash = deviceKeyHash; }
+    public String getFirmwareVersion() { return firmwareVersion; }
+    public void setFirmwareVersion(String firmwareVersion) { this.firmwareVersion = firmwareVersion; }
 }

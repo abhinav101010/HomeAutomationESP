@@ -37,4 +37,27 @@
     <string name="switch_3">Switch 3</string>
     <string name="switch_4">Switch 4</string>
     <string name="edit">Edit</string>
+    <string name="firmware_unknown">Firmware: unknown</string>
+    <string name="firmware_version">Firmware: %1$s</string>
+    <string name="ota_update_available">Update available</string>
+    <string name="ota_approved">Approved \u2014 waiting for device</string>
+    <string name="ota_downloading">Downloading</string>
+    <string name="ota_installing">Installing</string>
+    <string name="ota_success">Installed</string>
+    <string name="ota_failed">Failed</string>
+    <string name="ota_cancelled">Cancelled</string>
+    <string name="ota_dialog_title">Firmware update</string>
+    <string name="ota_installed_version">Installed version: %1$s</string>
+    <string name="ota_available_version">Available version: %1$s</string>
+    <string name="ota_priority">Priority: %1$s</string>
+    <string name="ota_status">Status: %1$s</string>
+    <string name="ota_failure_reason">Failure: %1$s</string>
+    <string name="ota_release_notes">Release notes</string>
+    <string name="ota_no_notes">No release notes provided.</string>
+    <string name="ota_approve">Approve</string>
+    <string name="ota_later">Later</string>
+    <string name="ota_close">Close</string>
+    <string name="ota_approved_toast">Update approved. The device will install it on its next check.</string>
+    <string name="ota_postponed_toast">Update postponed. It remains available here.</string>
+    <string name="ota_action_failed">Could not update request: %1$s</string>
 </resources>
