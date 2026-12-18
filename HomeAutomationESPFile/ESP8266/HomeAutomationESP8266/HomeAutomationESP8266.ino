@@ -4,7 +4,9 @@
  * Boards Manager: "esp8266" by ESP8266 Community (tested targeting NodeMCU 1.0 / ESP-12E).
  * Libraries: ArduinoJson (6.x), ESP8266WiFi, ESP8266HTTPClient, WiFiClient, LittleFS (core).
  *
- * Plain HTTP connection to the production backend on port 80.
+ * Normal device config sync and OTA use the same compile-time environment:
+ * - Production (OTA_USE_HTTPS=1, default): HTTPS with strict TLS validation.
+ * - Local trusted LAN (OTA_USE_HTTPS=0): plain HTTP to the configured local backend.
  */
 
 #include <ESP8266WiFi.h>
@@ -15,6 +17,7 @@
 #include <string.h>
 
 #include "secrets.h"
+#include "ota_update.h"
 
 // -----------------------------------------------------------------------------
 // Central configuration (all user-changeable settings live here)
@@ -23,21 +26,17 @@
 // Device ID generation: prefix + factory MAC (no colons, uppercase).
 static const char *DEVICE_ID_PREFIX = "ESP8266-";
 
-// Backend connection (HTTP, port 80).
-static const char *API_BASE_URL = "http://64.227.137.101";
-static const uint16_t API_PORT = 80;
+// Backend connection is selected by OTA_USE_HTTPS in ota_config.h.
 static const char *API_CONFIG_PATH_PREFIX = "/api/esp/config/";
 
 // Bootstrap credential and fallback Wi-Fi credentials are in secrets.h (gitignored).
 // Bootstrap key must match backend property app.esp.bootstrap-key
 // (ESP_BOOTSTRAP_KEY environment variable).
 
-// Fallback Wi-Fi used when saved credentials fail.
-static const char *FALLBACK_WIFI_SSID = "OPPO F15";
-static const char *FALLBACK_WIFI_PASSWORD = "118118118";
+// Fallback Wi-Fi credentials are in secrets.h (gitignored).
 
 // Four relay GPIOs (NodeMCU labels). Active-low relay modules: ON=LOW, OFF=HIGH.
-static const uint8_t RELAY_PINS[4] = {D1, D5, D6, D7};
+static const uint8_t RELAY_PINS[4] = {D1, D4, D6, D7};
 static const uint8_t RELAY_ON_LEVEL = LOW;
 static const uint8_t RELAY_OFF_LEVEL = HIGH;
 
@@ -47,7 +46,7 @@ static const unsigned long WIFI_RECONNECT_TIMEOUT_MS = 20000;
 static const unsigned long WIFI_RETRY_DELAY_MS = 5000;
 static const uint8_t WIFI_MAX_RECONNECT_FAILURES = 3;
 static const unsigned long HTTP_REQUEST_TIMEOUT_MS = 10000;
-static const unsigned long POLL_INTERVAL_MS = 60000;
+static const unsigned long POLL_INTERVAL_MS = 10000;
 
 // Storage.
 static const char *CONFIG_FILE = "/esp_config.json";
@@ -91,6 +90,7 @@ static unsigned long lastWifiAttemptMs = 0;
 static uint8_t reconnectFailures = 0;
 static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
 static bool deviceKeyRejected = false;
+static unsigned long lastOtaCheckMs = 0;
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -583,13 +583,18 @@ static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newP
                                 String &newStatus, String &newDeviceKey) {
   if (WiFi.status() != WL_CONNECTED) return CONFIG_FETCH_NETWORK_ERROR;
 
+#if OTA_USE_HTTPS
+  WiFiClientSecure client;
+  otaConfigureSecureClient(client);
+#else
   WiFiClient client;
+#endif
   HTTPClient http;
   http.setTimeout(HTTP_REQUEST_TIMEOUT_MS);
 
   String url = buildConfigUrl();
   if (!http.begin(client, url)) {
-    Serial.println(F("[ERROR] Could not start HTTP request"));
+    Serial.println(F("[ERROR] Could not start config request"));
     return CONFIG_FETCH_NETWORK_ERROR;
   }
   HttpClientGuard httpGuard(http);
@@ -738,6 +743,7 @@ void setup() {
   // First poll is due immediately after Wi-Fi becomes available.
   configFetchPending = true;
   lastPollMs = 0;
+  lastOtaCheckMs = millis();
   lastWifiAttemptMs = millis();
 }
 
@@ -749,8 +755,19 @@ void loop() {
     }
   }
 
-  if (configFetchPending || millis() - lastPollMs >= POLL_INTERVAL_MS) {
+  unsigned long now = millis();
+  if (configFetchPending || now - lastPollMs >= POLL_INTERVAL_MS) {
     pollConfiguration();
+  }
+
+  if (now - lastOtaCheckMs >= OTA_CHECK_INTERVAL_MS) {
+    const unsigned long otaElapsed = now - lastOtaCheckMs;
+    lastOtaCheckMs = now;
+    Serial.print(F("[OTA][DIAG] 60s OTA scheduler trigger (elapsedMs="));
+    Serial.print(otaElapsed);
+    Serial.println(F(")"));
+    bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
+    otaRunOnce(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
   }
 
   // Lightweight yield to feed WiFi stack / watchdog. No blocking 60s delay.

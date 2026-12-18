@@ -41,7 +41,25 @@
                     android:text="ID"
                     android:textSize="12sp"
                     android:textColor="#666666" />
+
+                <TextView
+                    android:id="@+id/textFirmwareVersion"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/firmware_unknown"
+                    android:textSize="12sp"
+                    android:textColor="#666666" />
             </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/buttonOtaUpdate"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/ota_update_available"
+                android:textAllCaps="false"
+                android:visibility="gone" />
 
         </LinearLayout>
 

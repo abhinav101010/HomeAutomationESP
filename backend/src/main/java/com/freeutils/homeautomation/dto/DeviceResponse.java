@@ -7,14 +7,16 @@ public class DeviceResponse {
     private String ssid;
     private String wifiPassword;
     private String status;
+    private String firmwareVersion;
 
-    public DeviceResponse(Long id, String name, String uniqueId, String ssid, String wifiPassword, String status) {
+    public DeviceResponse(Long id, String name, String uniqueId, String ssid, String wifiPassword, String status, String firmwareVersion) {
         this.id = id;
         this.name = name;
         this.uniqueId = uniqueId;
         this.ssid = ssid;
         this.wifiPassword = wifiPassword;
         this.status = status;
+        this.firmwareVersion = firmwareVersion;
     }
 
     public Long getId() { return id; }
@@ -23,4 +25,5 @@ public class DeviceResponse {
     public String getSsid() { return ssid; }
     public String getWifiPassword() { return wifiPassword; }
     public String getStatus() { return status; }
+    public String getFirmwareVersion() { return firmwareVersion; }
 }

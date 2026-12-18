@@ -66,7 +66,7 @@ public class DeviceService {
         Device device = deviceRepository.findByIdAndOwnerId(deviceId, ownerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Device not found"));
         return new DeviceDetailResponse(device.getId(), device.getName(), device.getUniqueId(),
-                device.getSsid(), device.getWifiPassword(), device.getStatus());
+                device.getSsid(), device.getWifiPassword(), device.getStatus(), device.getFirmwareVersion());
     }
 
     @Transactional
@@ -116,7 +116,8 @@ public class DeviceService {
 
     private DeviceResponse toResponse(Device device) {
         // Wi-Fi password is included only in authenticated owner-scoped responses.
-        return new DeviceResponse(device.getId(), device.getName(), device.getUniqueId(), device.getSsid(), device.getWifiPassword(), device.getStatus());
+        return new DeviceResponse(device.getId(), device.getName(), device.getUniqueId(), device.getSsid(),
+                device.getWifiPassword(), device.getStatus(), device.getFirmwareVersion());
     }
 
     private String appendDeviceId(String devices, Long deviceId) {
