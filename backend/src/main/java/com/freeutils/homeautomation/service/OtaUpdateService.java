@@ -11,9 +11,12 @@ import com.freeutils.homeautomation.repository.FirmwareReleaseRepository;
 import com.freeutils.homeautomation.repository.OtaUpdateJobRepository;
 import com.freeutils.homeautomation.security.EspAuthenticationFilter;
 import com.freeutils.homeautomation.util.SemanticVersion;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,10 +32,14 @@ import java.util.List;
 @Service
 public class OtaUpdateService {
 
+    private static final Logger log = LoggerFactory.getLogger(OtaUpdateService.class);
+
     private static final EnumSet<OtaUpdateJob.Status> ACTIVE_STATUSES = EnumSet.of(
             OtaUpdateJob.Status.AVAILABLE, OtaUpdateJob.Status.APPROVED,
             OtaUpdateJob.Status.DOWNLOADING, OtaUpdateJob.Status.INSTALLING);
     private static final int TOKEN_TTL_MINUTES = 15;
+    /** Jobs stuck in DOWNLOADING/INSTALLING longer than this are considered stale. */
+    private static final int STALE_JOB_TIMEOUT_MINUTES = 30;
 
     private final OtaUpdateJobRepository jobRepository;
     private final FirmwareReleaseRepository releaseRepository;
@@ -80,7 +87,9 @@ public class OtaUpdateService {
     @Transactional
     public OtaDtos.JobActionResponse approve(Long ownerId, Long deviceDbId, Long jobId) {
         OtaUpdateJob job = ownedJob(ownerId, deviceDbId, jobId);
-        if (job.getStatus() != OtaUpdateJob.Status.AVAILABLE && job.getStatus() != OtaUpdateJob.Status.CANCELLED) {
+        if (job.getStatus() != OtaUpdateJob.Status.AVAILABLE
+                && job.getStatus() != OtaUpdateJob.Status.CANCELLED
+                && job.getStatus() != OtaUpdateJob.Status.FAILED) {
             throw new BadRequestException("Update is already active or completed");
         }
         FirmwareRelease release = releaseService.getActiveReleaseEntity(job.getFirmwareReleaseId());
@@ -124,6 +133,9 @@ public class OtaUpdateService {
     @Transactional
     public OtaDtos.EspOtaCheckResponse espCheck(String deviceId) {
         Device device = requireEspDevice(deviceId);
+        // Only APPROVED or DOWNLOADING jobs can trigger a download.
+        // DOWNLOADING means an earlier download was interrupted; the device
+        // can reconnect, get a fresh token, and retry.
         OtaUpdateJob job = jobRepository.findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(device.getId(),
                 EnumSet.of(OtaUpdateJob.Status.APPROVED, OtaUpdateJob.Status.DOWNLOADING)).orElse(null);
         OtaDtos.EspOtaCheckResponse response = new OtaDtos.EspOtaCheckResponse();
@@ -132,12 +144,24 @@ public class OtaUpdateService {
             return response;
         }
         FirmwareRelease release = releaseService.getActiveReleaseEntity(job.getFirmwareReleaseId());
-        if (release.getVersion().equalsIgnoreCase(device.getFirmwareVersion())) {
-            job.setStatus(OtaUpdateJob.Status.SUCCESS);
-            job.setCompletedAt(Instant.now());
-            jobRepository.save(job);
-            response.setUpdateAvailable(false);
-            return response;
+        String installed = device.getFirmwareVersion();
+        if (installed != null && SemanticVersion.isValid(installed)) {
+            int cmp = SemanticVersion.compare(installed, release.getVersion());
+            if (cmp == 0) {
+                // Already installed – no update needed. Do not mark SUCCESS here;
+                // reconciliation happens via reportVersion() or the scheduled cleaner.
+                response.setUpdateAvailable(false);
+                return response;
+            }
+            if (cmp > 0) {
+                // Installed version is newer than the release; do not offer a downgrade.
+                response.setUpdateAvailable(false);
+                return response;
+            }
+            // cmp < 0: installed < release, proceed to offer update below.
+        } else if (installed != null) {
+            // Malformed stored version: log and treat as unknown, do not silently treat as 0.
+            log.warn("Device {} has malformed firmware version '{}'; treating as update available", deviceId, installed);
         }
 
         String token = ensureDownloadToken(job);
@@ -204,8 +228,24 @@ public class OtaUpdateService {
     public void reportVersion(String deviceId, String version) {
         Device device = requireEspDevice(deviceId);
         if (version == null || !SemanticVersion.isValid(version.trim())) return;
-        device.setFirmwareVersion(version.trim());
+        String v = version.trim();
+        device.setFirmwareVersion(v);
         deviceRepository.save(device);
+        // Reconcile any pending jobs whose target release matches the reported version.
+        // This recovers from a missed SUCCESS report after reboot.
+        List<OtaUpdateJob> pending = jobRepository.findByDeviceIdAndStatusIn(device.getId(),
+                EnumSet.of(OtaUpdateJob.Status.AVAILABLE, OtaUpdateJob.Status.APPROVED,
+                        OtaUpdateJob.Status.DOWNLOADING, OtaUpdateJob.Status.INSTALLING));
+        for (OtaUpdateJob job : pending) {
+            FirmwareRelease release = releaseRepository.findById(job.getFirmwareReleaseId()).orElse(null);
+            if (release != null && release.getVersion().equals(v)) {
+                job.setStatus(OtaUpdateJob.Status.SUCCESS);
+                job.setCompletedAt(Instant.now());
+                job.setDownloadTokenHash(null);
+                job.setDownloadTokenExpiresAt(null);
+                jobRepository.save(job);
+            }
+        }
     }
 
     public FirmwareRelease authorizeDownload(String deviceId, Long jobId, String token) {
@@ -346,5 +386,41 @@ public class OtaUpdateService {
         if (octets[0] == 192 && octets[1] == 168) return true;
         if (octets[0] == 10) return true;
         return octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31;
+    }
+
+    /**
+     * Scheduled recovery for OTA jobs stuck in DOWNLOADING or INSTALLING.
+     * An ESP that reboots mid-install without reporting SUCCESS leaves the job
+     * in an active state. After the timeout, the job is marked FAILED so the
+     * device can be re-offered the update on its next check (once version
+     * reporting reconciles any already-installed version).
+     */
+    @Scheduled(fixedDelayString = "${app.ota.stale-job-scan-interval-ms:300000}")
+    @Transactional
+    public void recoverStaleJobs() {
+        Instant cutoff = Instant.now().minus(STALE_JOB_TIMEOUT_MINUTES, ChronoUnit.MINUTES);
+        // A job's timeout clock starts when the download/install actually begins
+        // (startedAt), not when the job was created (requestedAt). A job may sit
+        // APPROVED for days before the ESP starts downloading.
+        List<OtaUpdateJob> stale = new ArrayList<>(
+                jobRepository.findByStatusInAndStartedAtBefore(
+                        EnumSet.of(OtaUpdateJob.Status.DOWNLOADING, OtaUpdateJob.Status.INSTALLING), cutoff));
+        // Defensive: any DOWNLOADING/INSTALLING job with no startedAt (should not
+        // happen, but if it does) times out from job creation time instead.
+        List<OtaUpdateJob> staleNoStart = new ArrayList<>(
+                jobRepository.findByStatusInAndRequestedAtBefore(
+                        EnumSet.of(OtaUpdateJob.Status.DOWNLOADING, OtaUpdateJob.Status.INSTALLING), cutoff));
+        staleNoStart.removeIf(j -> j.getStartedAt() != null);
+        stale.addAll(staleNoStart);
+        for (OtaUpdateJob job : stale) {
+            log.warn("Stale OTA job {} (device {}, release {}) in status {} timed out; marking FAILED",
+                    job.getId(), job.getDeviceId(), job.getFirmwareReleaseId(), job.getStatus());
+            job.setStatus(OtaUpdateJob.Status.FAILED);
+            job.setFailureReason("Job timed out without completion");
+            job.setCompletedAt(Instant.now());
+            job.setDownloadTokenHash(null);
+            job.setDownloadTokenExpiresAt(null);
+            jobRepository.save(job);
+        }
     }
 }

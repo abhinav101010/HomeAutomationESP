@@ -59,5 +59,6 @@
     <string name="ota_close">Close</string>
     <string name="ota_approved_toast">Update approved. The device will install it on its next check.</string>
     <string name="ota_postponed_toast">Update postponed. It remains available here.</string>
+    <string name="ota_cancelled_toast">Update cancelled.</string>
     <string name="ota_action_failed">Could not update request: %1$s</string>
 </resources>

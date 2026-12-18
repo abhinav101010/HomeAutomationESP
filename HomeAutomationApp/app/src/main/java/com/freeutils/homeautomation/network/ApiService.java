@@ -54,4 +54,7 @@ public interface ApiService {
 
     @POST("api/ota/devices/{deviceDbId}/updates/{jobId}/postpone")
     Call<ApiResponse<Void>> postponeOtaUpdate(@Path("deviceDbId") long deviceDbId, @Path("jobId") long jobId);
+
+    @POST("api/ota/devices/{deviceDbId}/updates/{jobId}/cancel")
+    Call<ApiResponse<Void>> cancelOtaUpdate(@Path("deviceDbId") long deviceDbId, @Path("jobId") long jobId);
 }

@@ -200,11 +200,16 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
         String state = status.getStatus() == null ? "" : status.getStatus().toUpperCase(Locale.ROOT);
         boolean canApprove = "AVAILABLE".equals(state) || "CANCELLED".equals(state);
         boolean canPostpone = "AVAILABLE".equals(state);
+        boolean canCancel = "AVAILABLE".equals(state) || "APPROVED".equals(state);
 
         AlertDialog.Builder builder = new AlertDialog.Builder(requireContext())
                 .setTitle(R.string.ota_dialog_title)
                 .setView(dialogView)
                 .setNeutralButton(R.string.ota_close, null);
+        if (canCancel) {
+            builder.setNegativeButton(R.string.cancel,
+                    (dialog, which) -> sendOtaAction(device, status, null));
+        }
         if (canPostpone) {
             builder.setNegativeButton(R.string.ota_later,
                     (dialog, which) -> sendOtaAction(device, status, false));
@@ -216,13 +221,20 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
         builder.show();
     }
 
-    private void sendOtaAction(Device device, OtaStatusResponse status, boolean approve) {
+    private void sendOtaAction(Device device, OtaStatusResponse status, Boolean approve) {
         ApiCallback<Void> callback = new ApiCallback<Void>() {
             @Override
             public void onSuccess(Void result) {
                 if (!isAdded()) return;
-                Toast.makeText(requireContext(), approve ? R.string.ota_approved_toast : R.string.ota_postponed_toast,
-                        Toast.LENGTH_LONG).show();
+                String toast;
+                if (approve == null) {
+                    toast = getString(R.string.ota_cancelled_toast);
+                } else if (approve) {
+                    toast = getString(R.string.ota_approved_toast);
+                } else {
+                    toast = getString(R.string.ota_postponed_toast);
+                }
+                Toast.makeText(requireContext(), toast, Toast.LENGTH_LONG).show();
                 loadOtaUpdates();
             }
 
@@ -237,7 +249,9 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
                 loadOtaUpdates();
             }
         };
-        if (approve) {
+        if (approve == null) {
+            otaRepository.cancel(device.getId(), status.getJobId(), callback);
+        } else if (approve) {
             otaRepository.approve(device.getId(), status.getJobId(), callback);
         } else {
             otaRepository.postpone(device.getId(), status.getJobId(), callback);

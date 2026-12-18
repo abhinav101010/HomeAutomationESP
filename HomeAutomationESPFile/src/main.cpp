@@ -90,7 +90,12 @@ static unsigned long lastWifiAttemptMs = 0;
 static uint8_t reconnectFailures = 0;
 static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
 static bool deviceKeyRejected = false;
+static bool systemTimeReady = false;
 static unsigned long lastOtaCheckMs = 0;
+/** Version reporting state: report FIRMWARE_VERSION to backend after boot and auth init. */
+static bool otaVersionReported = false;
+static unsigned long lastVersionReportAttemptMs = 0;
+static const unsigned long VERSION_REPORT_RETRY_MS = 10000;
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -584,6 +589,15 @@ static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newP
   if (WiFi.status() != WL_CONNECTED) return CONFIG_FETCH_NETWORK_ERROR;
 
 #if OTA_USE_HTTPS
+  if (!systemTimeReady) {
+    Serial.println(F("[INFO] Synchronizing clock before HTTPS config request"));
+    systemTimeReady = otaEnsureTime(10000UL);
+    if (!systemTimeReady) {
+      Serial.println(F("[ERROR] System time unavailable; skipping HTTPS config request"));
+      return CONFIG_FETCH_NETWORK_ERROR;
+    }
+  }
+
   WiFiClientSecure client;
   otaConfigureSecureClient(client);
 #else
@@ -611,6 +625,15 @@ static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newP
     Serial.println(HTTPClient::errorToString(code));
     Serial.print(F("[ERROR] Request URL: "));
     Serial.println(url);
+
+#if OTA_USE_HTTPS
+    char tlsError[160] = {0};
+    int tlsCode = client.getLastSSLError(tlsError, sizeof(tlsError));
+    Serial.printf("[TLS][DIAG] BearSSL error code: %d\\n", tlsCode);
+    Serial.printf("[TLS][DIAG] BearSSL detail: %s\\n",
+                  tlsError[0] ? tlsError : "(no TLS error recorded)");
+#endif
+
     return CONFIG_FETCH_NETWORK_ERROR;
   }
   if (code != 200) {
@@ -765,6 +788,21 @@ void loop() {
   unsigned long now = millis();
   if (configFetchPending || now - lastPollMs >= POLL_INTERVAL_MS) {
     pollConfiguration();
+  }
+
+  // After device identity/credentials are initialized, report the running
+  // firmware version to the backend. This reconciles d_firmware_version after
+  // a reboot where the previous SUCCESS report may have been lost.
+  if (!otaVersionReported && savedDeviceKey.length() > 0
+      && (now - lastVersionReportAttemptMs >= VERSION_REPORT_RETRY_MS || lastVersionReportAttemptMs == 0)) {
+    lastVersionReportAttemptMs = now;
+    bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
+    if (otaReportVersion(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION)) {
+      otaVersionReported = true;
+      Serial.println(F("[OTA] Firmware version reported to backend"));
+    } else {
+      Serial.println(F("[OTA] Firmware version report failed; will retry"));
+    }
   }
 
   if (now - lastOtaCheckMs >= OTA_CHECK_INTERVAL_MS) {

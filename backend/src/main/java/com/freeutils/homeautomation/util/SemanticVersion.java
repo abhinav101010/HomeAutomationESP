@@ -12,10 +12,7 @@ public final class SemanticVersion {
     /** Returns negative if a<b, 0 if equal, positive if a>b. */
     public static int compare(String a, String b) {
         if (!isValid(a) || !isValid(b)) {
-            if (a == null && b == null) return 0;
-            if (a == null) return -1;
-            if (b == null) return 1;
-            return a.compareTo(b);
+            throw new IllegalArgumentException("Invalid semantic version: a='" + a + "', b='" + b + "'");
         }
         String[] left = a.split("\\.");
         String[] right = b.split("\\.");

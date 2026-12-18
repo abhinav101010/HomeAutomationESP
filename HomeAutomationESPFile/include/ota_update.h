@@ -57,6 +57,9 @@ struct OtaHttpGuard {
 
 static bool otaKeyWarningPrinted = false;
 
+/** Set while an OTA download/install is in progress to prevent concurrent operations. */
+static bool otaInProgress = false;
+
 static bool otaUrlStartsWithConfiguredBase(const String &url) {
   const String base = String(OTA_API_BASE_URL);
   if (!url.startsWith(base)) return false;
@@ -148,12 +151,31 @@ static bool otaFetchCheck(const String &deviceId, bool useDeviceKey,
   otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
   Serial.println(F("[OTA][DIAG] OTA check request started (GET sending)"));
 
+  Serial.print(F("[OTA][DIAG] Pre-GET heap: free="));
+  Serial.print(ESP.getFreeHeap());
+  Serial.print(F(" maxBlock="));
+  Serial.println(ESP.getMaxFreeBlockSize());
+
   int code = http.GET();
+
+  Serial.print(F("[OTA][DIAG] Post-GET heap: free="));
+  Serial.print(ESP.getFreeHeap());
+  Serial.print(F(" maxBlock="));
+  Serial.println(ESP.getMaxFreeBlockSize());
+
   if (code < 0) {
     Serial.print(F("[OTA][DIAG] OTA check failed: connection error, HTTPClient code "));
     Serial.println(code);
     Serial.print(F("[OTA][DIAG] HTTPClient error: "));
     Serial.println(HTTPClient::errorToString(code));
+#if OTA_USE_HTTPS
+    char tlsError[160] = {0};
+    int tlsCode = client.getLastSSLError(tlsError, sizeof(tlsError));
+    Serial.print(F("[OTA][DIAG] BearSSL error: code="));
+    Serial.print(tlsCode);
+    Serial.print(F(" msg="));
+    Serial.println(tlsError);
+#endif
     return false;
   }
   if (code != 200) {
@@ -271,6 +293,49 @@ static void otaReportFailure(const String &deviceId, bool useDeviceKey,
   ESP.wdtFeed();
   otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
                   jobId, "FAILED", nullptr, failureReason);
+}
+
+/**
+ * Reports the currently running firmware version to the backend via
+ * POST /api/esp/ota/{deviceId}/version. Idempotent: safe to call repeatedly;
+ * the backend stores only the latest reported version.
+ * Returns true on HTTP 200, false on transport or server error.
+ */
+static bool otaReportVersion(const String &deviceId, bool useDeviceKey,
+                             const String &deviceKey, const char *bootstrapKey,
+                             const char *firmwareVersion) {
+  if (firmwareVersion == nullptr || firmwareVersion[0] == '\0') {
+    Serial.println(F("[OTA] Version report skipped: empty firmware version"));
+    return false;
+  }
+#if OTA_USE_HTTPS
+  WiFiClientSecure client;
+#else
+  WiFiClient client;
+#endif
+  HTTPClient http;
+  http.setTimeout(OTA_HTTP_TIMEOUT_MS);
+
+  String url = String(OTA_API_BASE_URL) + F("/api/esp/ota/") + deviceId + F("/version");
+  if (!otaBeginHttp(http, client, url)) {
+    Serial.println(F("[OTA] Version report failed: HTTPClient begin failed"));
+    return false;
+  }
+  OtaHttpGuard guard(http);
+  otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
+  http.addHeader(F("Content-Type"), F("application/json"));
+
+  StaticJsonDocument<128> doc;
+  doc["installedVersion"] = firmwareVersion;
+  String body;
+  serializeJson(doc, body);
+
+  int code = http.POST(body);
+  Serial.print(F("[OTA] Version report ("));
+  Serial.print(firmwareVersion);
+  Serial.print(F("): HTTP "));
+  Serial.println(code);
+  return code == 200;
 }
 
 static int otaBase64Decode(const String &input, uint8_t *output, size_t outputSize) {
@@ -519,6 +584,12 @@ static bool otaRunOnce(const String &deviceId, bool useDeviceKey,
   Serial.print(currentVersion);
   Serial.println(F(")"));
 
+  // Prevent concurrent OTA operations (e.g. config poll overlapping OTA check).
+  if (otaInProgress) {
+    Serial.println(F("[OTA] OTA already in progress; skipping this cycle"));
+    return false;
+  }
+
   const bool keyPresent = (OTA_SIGNING_PUBLIC_KEY[0] != '\0');
   Serial.print(F("[OTA][DIAG] Signing public key present: "));
   Serial.println(keyPresent ? F("yes") : F("no"));
@@ -538,12 +609,9 @@ static bool otaRunOnce(const String &deviceId, bool useDeviceKey,
   OtaCheckInfo info;
   if (!otaFetchCheck(deviceId, useDeviceKey, deviceKey, bootstrapKey, info)) return false;
   if (!info.available) return false;
-  if (info.version == String(currentVersion)) {
-    Serial.print(F("[OTA][DIAG] Update ignored: same version as running firmware ("));
-    Serial.print(currentVersion);
-    Serial.println(F(")"));
-    return false;
-  }
+  // The backend already decided whether an update is needed using semantic
+  // version comparison against d_firmware_version. The ESP does not repeat
+  // that comparison here; it trusts the backend's APPROVED-job decision.
   if (info.targetDeviceType != String(OTA_TARGET_DEVICE_TYPE)) {
     Serial.print(F("[OTA][DIAG] Update ignored: incompatible target device type (backend='"));
     Serial.print(info.targetDeviceType);
@@ -557,7 +625,11 @@ static bool otaRunOnce(const String &deviceId, bool useDeviceKey,
   Serial.println(info.version);
   Serial.print(F("[OTA] Approved update found: "));
   Serial.println(info.version);
-  return otaInstallFirmware(info, deviceId, useDeviceKey, deviceKey, bootstrapKey);
+
+  otaInProgress = true;
+  bool result = otaInstallFirmware(info, deviceId, useDeviceKey, deviceKey, bootstrapKey);
+  otaInProgress = false;
+  return result;
 }
 
 #endif // OTA_UPDATE_H

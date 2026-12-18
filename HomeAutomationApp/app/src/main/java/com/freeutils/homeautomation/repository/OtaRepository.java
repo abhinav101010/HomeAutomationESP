@@ -60,6 +60,10 @@ public class OtaRepository {
         enqueueAction(apiService.postponeOtaUpdate(deviceDbId, jobId), callback, "Failed to postpone update.");
     }
 
+    public void cancel(long deviceDbId, long jobId, ApiCallback<Void> callback) {
+        enqueueAction(apiService.cancelOtaUpdate(deviceDbId, jobId), callback, "Failed to cancel update.");
+    }
+
     private void enqueueAction(Call<ApiResponse<Void>> call, ApiCallback<Void> callback, String fallback) {
         call.enqueue(new Callback<ApiResponse<Void>>() {
             @Override

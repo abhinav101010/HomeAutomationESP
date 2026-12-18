@@ -198,6 +198,421 @@ class OtaUpdateServiceTest {
                 () -> OtaUpdateService.validateDownloadBaseUrl("http://homeautomationesp.freeutils.store", true));
     }
 
+    @Test
+    void espCheckDoesNotMarkSuccessOnVersionMatch() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion("1.2.0");
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        FirmwareRelease release = release(1L, "1.2.0");
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(
+                eq(10L), org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(Optional.of(job));
+        when(releaseService.getActiveReleaseEntity(1L)).thenReturn(release);
+
+        OtaDtos.EspOtaCheckResponse response = service.espCheck(device.getUniqueId());
+
+        assertFalse(response.isUpdateAvailable());
+        // Job must NOT be transitioned to SUCCESS by a mere check
+        assertEquals(OtaUpdateJob.Status.APPROVED, job.getStatus());
+        assertNull(job.getCompletedAt());
+        verify(jobRepository, never()).save(any());
+    }
+
+    @Test
+    void espCheckRejectsDowngrade() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion("2.0.0");
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        FirmwareRelease release = release(1L, "1.2.0");
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(
+                eq(10L), org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(Optional.of(job));
+        when(releaseService.getActiveReleaseEntity(1L)).thenReturn(release);
+
+        OtaDtos.EspOtaCheckResponse response = service.espCheck(device.getUniqueId());
+
+        assertFalse(response.isUpdateAvailable());
+    }
+
+    @Test
+    void espCheckHandlesNullInstalledVersion() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion(null);
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        FirmwareRelease release = release(1L, "1.2.0");
+        release.setSha256("abc");
+        release.setSignature("c2ln");
+        release.setFirmwareSize(123L);
+        release.setPriority(FirmwareRelease.Priority.CRITICAL);
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(
+                eq(10L), org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(Optional.of(job));
+        when(releaseService.getActiveReleaseEntity(1L)).thenReturn(release);
+
+        OtaDtos.EspOtaCheckResponse response = service.espCheck(device.getUniqueId());
+
+        assertTrue(response.isUpdateAvailable());
+        assertEquals("1.2.0", response.getVersion());
+    }
+
+    @Test
+    void espCheckHandlesMalformedInstalledVersion() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion("not-a-version");
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        FirmwareRelease release = release(1L, "1.2.0");
+        release.setSha256("abc");
+        release.setSignature("c2ln");
+        release.setFirmwareSize(123L);
+        release.setPriority(FirmwareRelease.Priority.CRITICAL);
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(
+                eq(10L), org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(Optional.of(job));
+        when(releaseService.getActiveReleaseEntity(1L)).thenReturn(release);
+
+        OtaDtos.EspOtaCheckResponse response = service.espCheck(device.getUniqueId());
+
+        assertTrue(response.isUpdateAvailable());
+        assertEquals("1.2.0", response.getVersion());
+    }
+
+    @Test
+    void espCheckReturnsDownloadingJobForInterruptedDownloadRetry() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion("1.0.0");
+        // A DOWNLOADING job means a previous download was interrupted.
+        // espCheck() must return it so the device can get a fresh token and retry.
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.DOWNLOADING);
+        job.setStartedAt(Instant.now().minus(5, ChronoUnit.MINUTES));
+        FirmwareRelease release = release(1L, "1.2.0");
+        release.setSha256("abc");
+        release.setSignature("c2ln");
+        release.setFirmwareSize(123L);
+        release.setPriority(FirmwareRelease.Priority.CRITICAL);
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(
+                eq(10L), org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(Optional.of(job));
+        when(releaseService.getActiveReleaseEntity(1L)).thenReturn(release);
+
+        OtaDtos.EspOtaCheckResponse response = service.espCheck(device.getUniqueId());
+
+        assertTrue(response.isUpdateAvailable());
+        assertEquals(99L, response.getJobId());
+        assertNotNull(response.getDownloadToken());
+    }
+
+    @Test
+    void reportVersionReconcilesPendingJobToSuccess() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        FirmwareRelease release = release(1L, "1.2.0");
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findByDeviceIdAndStatusIn(eq(10L),
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(List.of(job));
+        when(releaseRepository.findById(1L)).thenReturn(Optional.of(release));
+        when(jobRepository.save(any(OtaUpdateJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.reportVersion(device.getUniqueId(), "1.2.0");
+
+        assertEquals("1.2.0", device.getFirmwareVersion());
+        assertEquals(OtaUpdateJob.Status.SUCCESS, job.getStatus());
+        assertNotNull(job.getCompletedAt());
+        assertNull(job.getDownloadTokenHash());
+    }
+
+    @Test
+    void reportVersionIgnoresNonMatchingRelease() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion("1.0.0");
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        FirmwareRelease release = release(1L, "1.2.0");
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findByDeviceIdAndStatusIn(eq(10L),
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(List.of(job));
+        when(releaseRepository.findById(1L)).thenReturn(Optional.of(release));
+
+        service.reportVersion(device.getUniqueId(), "2.0.0");
+
+        assertEquals("2.0.0", device.getFirmwareVersion());
+        // Version does not match the release, so job stays APPROVED
+        assertEquals(OtaUpdateJob.Status.APPROVED, job.getStatus());
+    }
+
+    @Test
+    void reportVersionRejectsInvalidVersion() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion("1.0.0");
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+
+        service.reportVersion(device.getUniqueId(), "not-a-version");
+
+        // Version should not be updated
+        assertEquals("1.0.0", device.getFirmwareVersion());
+        verify(deviceRepository, never()).save(any());
+    }
+
+    @Test
+    void downloadAuthorizationRejectsCancelledJob() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.CANCELLED);
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findByIdAndDeviceId(99L, 10L)).thenReturn(Optional.of(job));
+
+        assertThrows(com.freeutils.homeautomation.exception.BadRequestException.class,
+                () -> service.authorizeDownload(device.getUniqueId(), 99L, "any-token"));
+    }
+
+    @Test
+    void staleJobRecoveryMarksDownloadingAsFailed() {
+        authenticateEspDevice();
+        OtaUpdateJob staleJob = job(99L, 10L, 1L, OtaUpdateJob.Status.DOWNLOADING);
+        staleJob.setStartedAt(Instant.now().minus(40, ChronoUnit.MINUTES));
+        OtaUpdateJob freshJob = job(100L, 11L, 2L, OtaUpdateJob.Status.INSTALLING);
+        freshJob.setStartedAt(Instant.now().minus(5, ChronoUnit.MINUTES));
+        when(jobRepository.findByStatusInAndStartedAtBefore(
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any(),
+                org.mockito.ArgumentMatchers.<Instant>any()))
+                .thenReturn(List.of(staleJob));
+        when(jobRepository.findByStatusInAndRequestedAtBefore(
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any(),
+                org.mockito.ArgumentMatchers.<Instant>any()))
+                .thenReturn(List.of());
+        when(jobRepository.save(any(OtaUpdateJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.recoverStaleJobs();
+
+        assertEquals(OtaUpdateJob.Status.FAILED, staleJob.getStatus());
+        assertNotNull(staleJob.getFailureReason());
+        assertNotNull(staleJob.getCompletedAt());
+        assertEquals(OtaUpdateJob.Status.INSTALLING, freshJob.getStatus());
+    }
+
+    @Test
+    void downloadAuthorizationRejectsExpiredToken() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        job.setDownloadTokenHash("hashed-token");
+        job.setDownloadTokenExpiresAt(Instant.now().minus(1, ChronoUnit.MINUTES));
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findByIdAndDeviceId(99L, 10L)).thenReturn(Optional.of(job));
+
+        assertThrows(com.freeutils.homeautomation.exception.BadRequestException.class,
+                () -> service.authorizeDownload(device.getUniqueId(), 99L, "any-token"));
+    }
+
+    @Test
+    void espCheckPersistsDownloadToken() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion("1.0.0");
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        FirmwareRelease release = release(1L, "1.2.0");
+        release.setSha256("abc");
+        release.setSignature("c2ln");
+        release.setFirmwareSize(123L);
+        release.setPriority(FirmwareRelease.Priority.CRITICAL);
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(
+                eq(10L), org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(Optional.of(job));
+        when(releaseService.getActiveReleaseEntity(1L)).thenReturn(release);
+        when(jobRepository.save(any(OtaUpdateJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        OtaDtos.EspOtaCheckResponse response = service.espCheck(device.getUniqueId());
+
+        assertTrue(response.isUpdateAvailable());
+        assertNotNull(response.getDownloadToken());
+        assertNotNull(job.getDownloadTokenHash());
+        assertNotNull(job.getDownloadTokenExpiresAt());
+        assertTrue(job.getDownloadTokenExpiresAt().isAfter(Instant.now()));
+        verify(jobRepository).save(job);
+    }
+
+    @Test
+    void authorizeDownloadSucceedsWithPersistedToken() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        String rawToken = "raw-token-value";
+        when(passwordEncoder.encode(rawToken)).thenReturn("hashed-token");
+        when(passwordEncoder.matches(rawToken, "hashed-token")).thenReturn(true);
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findByIdAndDeviceId(99L, 10L)).thenReturn(Optional.of(job));
+        FirmwareRelease release = release(1L, "1.2.0");
+        when(releaseService.getActiveReleaseEntity(1L)).thenReturn(release);
+
+        job.setDownloadTokenHash("hashed-token");
+        job.setDownloadTokenExpiresAt(Instant.now().plus(10, ChronoUnit.MINUTES));
+
+        FirmwareRelease authorized = service.authorizeDownload(device.getUniqueId(), 99L, rawToken);
+        assertEquals(release, authorized);
+    }
+
+    @Test
+    void staleJobRecoveryUsesStartedAtNotRequestedAt() {
+        authenticateEspDevice();
+        OtaUpdateJob recentDownload = job(99L, 10L, 1L, OtaUpdateJob.Status.DOWNLOADING);
+        recentDownload.setRequestedAt(Instant.now().minus(40, ChronoUnit.MINUTES));
+        recentDownload.setStartedAt(Instant.now().minus(5, ChronoUnit.MINUTES));
+
+        OtaUpdateJob staleDownload = job(100L, 11L, 2L, OtaUpdateJob.Status.DOWNLOADING);
+        staleDownload.setRequestedAt(Instant.now().minus(5, ChronoUnit.MINUTES));
+        staleDownload.setStartedAt(Instant.now().minus(40, ChronoUnit.MINUTES));
+
+        OtaUpdateJob staleInstalling = job(101L, 12L, 3L, OtaUpdateJob.Status.INSTALLING);
+        staleInstalling.setStartedAt(Instant.now().minus(40, ChronoUnit.MINUTES));
+
+        when(jobRepository.findByStatusInAndStartedAtBefore(
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any(),
+                org.mockito.ArgumentMatchers.<Instant>any()))
+                .thenReturn(List.of(staleDownload, staleInstalling));
+        when(jobRepository.findByStatusInAndRequestedAtBefore(
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any(),
+                org.mockito.ArgumentMatchers.<Instant>any()))
+                .thenReturn(List.of());
+        when(jobRepository.save(any(OtaUpdateJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.recoverStaleJobs();
+
+        assertEquals(OtaUpdateJob.Status.DOWNLOADING, recentDownload.getStatus());
+        assertEquals(OtaUpdateJob.Status.FAILED, staleDownload.getStatus());
+        assertEquals(OtaUpdateJob.Status.FAILED, staleInstalling.getStatus());
+        authenticateEspDevice();
+        OtaUpdateJob staleJob = job(99L, 10L, 1L, OtaUpdateJob.Status.DOWNLOADING);
+        staleJob.setStartedAt(null);
+        staleJob.setRequestedAt(Instant.now().minus(40, ChronoUnit.MINUTES));
+
+        when(jobRepository.findByStatusInAndStartedAtBefore(
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any(),
+                org.mockito.ArgumentMatchers.<Instant>any()))
+                .thenReturn(List.of());
+        when(jobRepository.findByStatusInAndRequestedAtBefore(
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any(),
+                org.mockito.ArgumentMatchers.<Instant>any()))
+                .thenReturn(List.of(staleJob));
+        when(jobRepository.save(any(OtaUpdateJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.recoverStaleJobs();
+
+        assertEquals(OtaUpdateJob.Status.FAILED, staleJob.getStatus());
+    }
+
+    @Test
+    void staleJobRecoveryDoesNotTouchTerminalJobs() {
+        authenticateEspDevice();
+        OtaUpdateJob successJob = job(99L, 10L, 1L, OtaUpdateJob.Status.SUCCESS);
+        successJob.setStartedAt(Instant.now().minus(40, ChronoUnit.MINUTES));
+        OtaUpdateJob failedJob = job(100L, 11L, 2L, OtaUpdateJob.Status.FAILED);
+        failedJob.setStartedAt(Instant.now().minus(40, ChronoUnit.MINUTES));
+        OtaUpdateJob cancelledJob = job(101L, 12L, 3L, OtaUpdateJob.Status.CANCELLED);
+        cancelledJob.setStartedAt(Instant.now().minus(40, ChronoUnit.MINUTES));
+
+        when(jobRepository.findByStatusInAndStartedAtBefore(
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any(),
+                org.mockito.ArgumentMatchers.<Instant>any()))
+                .thenReturn(List.of());
+        when(jobRepository.findByStatusInAndRequestedAtBefore(
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any(),
+                org.mockito.ArgumentMatchers.<Instant>any()))
+                .thenReturn(List.of());
+        when(jobRepository.save(any(OtaUpdateJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.recoverStaleJobs();
+
+        assertEquals(OtaUpdateJob.Status.SUCCESS, successJob.getStatus());
+        assertEquals(OtaUpdateJob.Status.FAILED, failedJob.getStatus());
+        assertEquals(OtaUpdateJob.Status.CANCELLED, cancelledJob.getStatus());
+        verify(jobRepository, never()).save(successJob);
+        verify(jobRepository, never()).save(failedJob);
+        verify(jobRepository, never()).save(cancelledJob);
+    }
+
+    @Test
+    void reportVersionDoesNotOverwriteSuccessJob() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        FirmwareRelease release = release(1L, "1.2.0");
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        // SUCCESS is not in ACTIVE_STATUSES, so it won't be returned
+        when(jobRepository.findByDeviceIdAndStatusIn(eq(10L),
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(List.of());
+        when(releaseRepository.findById(1L)).thenReturn(Optional.of(release));
+
+        service.reportVersion(device.getUniqueId(), "1.2.0");
+
+        assertEquals("1.2.0", device.getFirmwareVersion());
+    }
+
+    @Test
+    void reportVersionDoesNotMatchNonEqualVersion() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        FirmwareRelease release = release(1L, "1.2.0");
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findByDeviceIdAndStatusIn(eq(10L),
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(List.of(job));
+        when(releaseRepository.findById(1L)).thenReturn(Optional.of(release));
+
+        service.reportVersion(device.getUniqueId(), "1.1.0");
+
+        assertEquals(OtaUpdateJob.Status.APPROVED, job.getStatus());
+        assertEquals("1.1.0", device.getFirmwareVersion());
+    }
+
+    @Test
+    void approveAllowsFailedToApprovedForRetry() {
+        authenticateUser(42L);
+        Device device = device(10L, 42L);
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.FAILED);
+        job.setFailureReason("Previous download failed");
+        when(deviceRepository.findByIdAndOwnerId(10L, 42L)).thenReturn(Optional.of(device));
+        when(jobRepository.findByIdAndDeviceId(99L, 10L)).thenReturn(Optional.of(job));
+        FirmwareRelease release = release(1L, "1.2.0");
+        when(releaseService.getActiveReleaseEntity(1L)).thenReturn(release);
+        when(jobRepository.save(any(OtaUpdateJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var response = service.approve(42L, 10L, 99L);
+
+        assertEquals("APPROVED", response.getStatus());
+        assertEquals(OtaUpdateJob.Status.APPROVED, job.getStatus());
+        assertNull(job.getFailureReason());
+        assertNotNull(job.getApprovedAt());
+    }
+
     private void authenticateUser(long userId) {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
                 new UserPrincipal(userId, "phone", "name"), null, Collections.emptyList()));
