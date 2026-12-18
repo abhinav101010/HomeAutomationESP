@@ -1,11 +1,10 @@
 /*
- * ESP8266 NodeMCU firmware for HomeAutomation.
+ * ESP8266 NodeMCU firmware for HomeAutomation (legacy .ino - use src/main.cpp for PlatformIO builds).
  *
  * Boards Manager: "esp8266" by ESP8266 Community (tested targeting NodeMCU 1.0 / ESP-12E).
  * Libraries: ArduinoJson (6.x), ESP8266WiFi, ESP8266HTTPClient, WiFiClient, LittleFS (core).
  *
- * Security note: this firmware uses plain HTTP for a trusted development LAN.
- * For any real deployment behind untrusted networks, use HTTPS.
+ * Plain HTTP connection to the production backend on port 80.
  */
 
 #include <ESP8266WiFi.h>
@@ -15,6 +14,8 @@
 #include <ArduinoJson.h>
 #include <string.h>
 
+#include "secrets.h"
+
 // -----------------------------------------------------------------------------
 // Central configuration (all user-changeable settings live here)
 // -----------------------------------------------------------------------------
@@ -22,17 +23,17 @@
 // Device ID generation: prefix + factory MAC (no colons, uppercase).
 static const char *DEVICE_ID_PREFIX = "ESP8266-";
 
-// Backend connection (use the Mac's LAN IP, not localhost, on real hardware).
-static const char *API_BASE_URL = "http://192.168.1.10";
-static const uint16_t API_PORT = 8080;
+// Backend connection (HTTP, port 80).
+static const char *API_BASE_URL = "http://64.227.137.101";
+static const uint16_t API_PORT = 80;
 static const char *API_CONFIG_PATH_PREFIX = "/api/esp/config/";
 
-// Bootstrap credential. Must match backend property app.esp.bootstrap-key
-// (ESP_BOOTSTRAP_KEY environment variable). Keep out of source control in production.
-static const char *BOOTSTRAP_KEY = "change-this-esp-bootstrap-key";
+// Bootstrap credential and fallback Wi-Fi credentials are in secrets.h (gitignored).
+// Bootstrap key must match backend property app.esp.bootstrap-key
+// (ESP_BOOTSTRAP_KEY environment variable).
 
 // Fallback Wi-Fi used when saved credentials fail.
-static const char *FALLBACK_WIFI_SSID = "Hotspot";
+static const char *FALLBACK_WIFI_SSID = "OPPO F15";
 static const char *FALLBACK_WIFI_PASSWORD = "118118118";
 
 // Four relay GPIOs (NodeMCU labels). Active-low relay modules: ON=LOW, OFF=HIGH.
@@ -596,7 +597,7 @@ static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newP
   if (useDeviceKey) {
     http.addHeader("X-ESP-Device-Key", savedDeviceKey);
   } else {
-    http.addHeader("X-ESP-Bootstrap-Key", BOOTSTRAP_KEY);
+    http.addHeader("X-ESP-Bootstrap-Key", ESP_BOOTSTRAP_KEY);
   }
 
   int code = http.GET();

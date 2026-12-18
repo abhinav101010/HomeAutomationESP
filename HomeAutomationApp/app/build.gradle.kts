@@ -17,7 +17,7 @@ android {
 
         // Default for Android emulator connecting to backend on host machine.
         // Override for a real device, e.g. http://192.168.1.10:8080/
-        buildConfigField("String", "BASE_URL", "\"http://127.0.0.1:8080/\"")
+        buildConfigField("String", "BASE_URL", "\"https://64.227.137.101/\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

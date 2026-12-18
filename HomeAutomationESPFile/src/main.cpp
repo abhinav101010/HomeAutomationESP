@@ -2,10 +2,13 @@
  * ESP8266 NodeMCU firmware for HomeAutomation.
  *
  * Boards Manager: "esp8266" by ESP8266 Community (tested targeting NodeMCU 1.0 / ESP-12E).
- * Libraries: ArduinoJson (6.x), ESP8266WiFi, ESP8266HTTPClient, WiFiClient, LittleFS (core).
+ * Libraries: ArduinoJson (6.x), ESP8266WiFi, ESP8266HTTPClient,
+ *            WiFiClient, LittleFS (core).
  *
- * Security note: this firmware uses plain HTTP for a trusted development LAN.
- * For any real deployment behind untrusted networks, use HTTPS.
+ * Plain HTTP connection to the production backend on port 80.
+ * No TLS, no certificate validation, no NTP required for transport.
+ * NTP time sync via configTime() is retained for any other functionality
+ * that may depend on system time.
  */
 
 #include <ESP8266WiFi.h>
@@ -13,7 +16,10 @@
 #include <WiFiClient.h>
 #include <LittleFS.h>
 #include <ArduinoJson.h>
+#include <time.h>
 #include <string.h>
+
+#include "secrets.h"
 
 // -----------------------------------------------------------------------------
 // Central configuration (all user-changeable settings live here)
@@ -22,18 +28,14 @@
 // Device ID generation: prefix + factory MAC (no colons, uppercase).
 static const char *DEVICE_ID_PREFIX = "ESP8266-";
 
-// Backend connection (use the Mac's LAN IP, not localhost, on real hardware).
-static const char *API_BASE_URL = "http://192.168.1.8";
-static const uint16_t API_PORT = 8080;
+// Backend connection (HTTP, port 80).
+static const char *API_BASE_URL = "http://64.227.137.101";
+static const uint16_t API_PORT = 80;
 static const char *API_CONFIG_PATH_PREFIX = "/api/esp/config/";
 
-// Bootstrap credential. Must match backend property app.esp.bootstrap-key
-// (ESP_BOOTSTRAP_KEY environment variable). Keep out of source control in production.
-static const char *BOOTSTRAP_KEY = "change-this-esp-bootstrap-key";
-
-// Fallback Wi-Fi used when saved credentials fail.
-static const char *FALLBACK_WIFI_SSID = "OPPO F15";
-static const char *FALLBACK_WIFI_PASSWORD = "118118118";
+// Bootstrap credential and fallback Wi-Fi credentials are in secrets.h (gitignored).
+// Bootstrap key must match backend property app.esp.bootstrap-key
+// (ESP_BOOTSTRAP_KEY environment variable).
 
 // Four relay GPIOs (NodeMCU labels). Active-low relay modules: ON=LOW, OFF=HIGH.
 static const uint8_t RELAY_PINS[4] = {D1, D4, D6, D7};
@@ -90,6 +92,7 @@ static unsigned long lastWifiAttemptMs = 0;
 static uint8_t reconnectFailures = 0;
 static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
 static bool deviceKeyRejected = false;
+static bool ntpSynced = false;
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -161,6 +164,32 @@ static void printWifiFailureDiagnostics() {
   Serial.print(F(" ("));
   Serial.print(wifiStatusName(status));
   Serial.println(')');
+}
+
+/**
+ * Sync system time via NTP using configTime(). Bounded timeout.
+ * Required before any TLS connection so certificate validity can be checked.
+ * Call after every (re)connection to Wi-Fi.
+ */
+static bool syncNtp(unsigned long timeoutMs) {
+  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+  unsigned long start = millis();
+  time_t now = 0;
+  while (millis() - start < timeoutMs) {
+    now = time(nullptr);
+    if (now > 1510644967) {  // well after ISRG Root X1 validity start (2015-06-04)
+      ntpSynced = true;
+      Serial.print(F("[INFO] NTP synced, epoch: "));
+      Serial.println(now);
+      return true;
+    }
+    delay(500);
+  }
+  ntpSynced = false;
+  Serial.print(F("[WARN] NTP sync timed out after "));
+  Serial.print(timeoutMs);
+  Serial.println(F(" ms"));
+  return false;
 }
 
 static void initRelayPins() {
@@ -596,10 +625,17 @@ static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newP
   if (useDeviceKey) {
     http.addHeader("X-ESP-Device-Key", savedDeviceKey);
   } else {
-    http.addHeader("X-ESP-Bootstrap-Key", BOOTSTRAP_KEY);
+    http.addHeader("X-ESP-Bootstrap-Key", ESP_BOOTSTRAP_KEY);
   }
 
   int code = http.GET();
+  if (code < 0) {
+    Serial.print(F("[ERROR] HTTPClient error: "));
+    Serial.println(HTTPClient::errorToString(code));
+    Serial.print(F("[ERROR] Request URL: "));
+    Serial.println(url);
+    return CONFIG_FETCH_NETWORK_ERROR;
+  }
   if (code != 200) {
     Serial.print(F("[WARN] Config request failed, HTTP code: "));
     Serial.println(code);

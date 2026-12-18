@@ -127,6 +127,9 @@ HomeAutomationESPFile/**/core/
 HomeAutomationESPFile/**/variants/
 HomeAutomationESPFile/**/.vscode/
 
+# ESP8266 secrets (gitignored; template secrets.example.h is tracked)
+HomeAutomationESPFile/include/secrets.h
+
 # Arduino CLI temporary data/download/user dirs
 .arduino-cli-data/
 arduino-cli.yml
