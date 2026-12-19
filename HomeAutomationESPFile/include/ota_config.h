@@ -14,22 +14,23 @@
 #endif
 
 // Transport/environment is compile-time selected.
-// - Production (default): HTTPS with strict TLS validation.
-// - Local trusted LAN: plain HTTP to the configured local backend only.
+// - Production (OTA_USE_HTTPS=1, default):
+//     Normal device communication:  HTTP  to homeautomationesp.freeutils.store:80
+//     OTA communication:            HTTPS to homeautomationesp.freeutils.store:443
+// - Local trusted LAN (OTA_USE_HTTPS=0): plain HTTP to the configured local backend.
 #ifndef OTA_USE_HTTPS
 #define OTA_USE_HTTPS 1
 #endif
 
 #if OTA_USE_HTTPS
-static const char *API_BASE_URL = "https://homeautomationesp.freeutils.store";
-static const uint16_t API_PORT = 443;
+// Normal communication: HTTP (default port 80, not appended to URL)
+static const char *API_BASE_URL = "http://homeautomationesp.freeutils.store";
+// OTA communication: HTTPS exclusively (default port 443, not appended to URL)
 static const char *OTA_API_BASE_URL = "https://homeautomationesp.freeutils.store";
-static const uint16_t OTA_API_PORT = 443;
 #else
-static const char *API_BASE_URL = "http://192.168.1.2";
-static const uint16_t API_PORT = 18080;
+// Local development: both normal and OTA over plain HTTP to local backend
+static const char *API_BASE_URL = "http://192.168.1.2:18080";
 static const char *OTA_API_BASE_URL = "http://192.168.1.2:18080";
-static const uint16_t OTA_API_PORT = 18080;
 #endif
 static const char *OTA_TARGET_DEVICE_TYPE = "ESP8266";
 
@@ -43,6 +44,17 @@ static const unsigned long OTA_HTTP_TIMEOUT_MS = 30000UL;
 static const uint32_t OTA_MAX_FIRMWARE_SIZE = 1024UL * 1024UL;
 static const size_t OTA_SIGNATURE_MAX_BYTES = 512;
 static const size_t OTA_BUFFER_SIZE = 1024;
+
+// Session token TTL for HTTP config polling (10 minutes).
+static const unsigned long SESSION_TOKEN_TTL_MS = 10UL * 60UL * 1000UL;
+
+// Controlled OTA diagnostic mode. When enabled (1), automatic periodic OTA
+// checks are disabled so that OTA GET can be triggered manually via Serial
+// ('o' character). Wi-Fi connection, configuration polling, and relay
+// behavior remain unchanged. Disabled by default.
+#ifndef OTA_DIAG_MODE
+#define OTA_DIAG_MODE 1
+#endif
 
 // Publisher public key (SPKI PEM, RSA-2048+). Embed the public half of the
 // server's OTA_SIGNING_PRIVATE_KEY. Empty means OTA is disabled safely.

@@ -35,6 +35,7 @@ public class EspDeviceService {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         boolean bootstrap = hasAuthority(auth, "ROLE_ESP_BOOTSTRAP");
         boolean deviceAuth = hasAuthority(auth, "ROLE_ESP_DEVICE");
+        boolean sessionAuth = hasAuthority(auth, "ROLE_ESP_SESSION");
 
         String rawKeyToReturn = null;
 
@@ -51,6 +52,9 @@ public class EspDeviceService {
             if (hash == null || hash.isBlank() || !passwordEncoder.matches(provided, hash)) {
                 throw new UnauthorizedEspException("Invalid device key");
             }
+        } else if (sessionAuth) {
+            // Session token already proved device identity and binding at the filter level.
+            // No permanent credential validation needed; do not return a new device key.
         } else {
             // Should be prevented by filter, but fail closed.
             throw new UnauthorizedEspException("Missing ESP credentials");

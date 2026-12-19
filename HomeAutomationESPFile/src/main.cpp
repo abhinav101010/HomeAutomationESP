@@ -90,12 +90,18 @@ static unsigned long lastWifiAttemptMs = 0;
 static uint8_t reconnectFailures = 0;
 static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
 static bool deviceKeyRejected = false;
-static bool systemTimeReady = false;
 static unsigned long lastOtaCheckMs = 0;
 /** Version reporting state: report FIRMWARE_VERSION to backend after boot and auth init. */
 static bool otaVersionReported = false;
 static unsigned long lastVersionReportAttemptMs = 0;
 static const unsigned long VERSION_REPORT_RETRY_MS = 10000;
+#if OTA_DIAG_MODE
+static bool otaDiagTriggerPending = false;
+#endif
+
+// Short-lived session token for HTTP config polling (obtained over HTTPS).
+static String sessionToken;
+static unsigned long sessionTokenExpiryMs = 0;
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -516,11 +522,8 @@ static bool ensureWifiConnected() {
 
 static String buildConfigUrl() {
   String url;
-  url.reserve(strlen(API_BASE_URL) + 8 + strlen(API_CONFIG_PATH_PREFIX)
-              + deviceId.length() + 1);
+  url.reserve(strlen(API_BASE_URL) + strlen(API_CONFIG_PATH_PREFIX) + deviceId.length() + 1);
   url = API_BASE_URL;
-  url += ':';
-  url += String(API_PORT);
   url += API_CONFIG_PATH_PREFIX;
   url += deviceId;
   return url;
@@ -584,39 +587,31 @@ static bool parseConfigResponse(HTTPClient &http, String &newSsid, String &newPa
   return true;
 }
 
-static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newPassword,
+static int performConfigRequest(const String &sessionToken, String &newSsid, String &newPassword,
                                 String &newStatus, String &newDeviceKey) {
   if (WiFi.status() != WL_CONNECTED) return CONFIG_FETCH_NETWORK_ERROR;
 
-#if OTA_USE_HTTPS
-  if (!systemTimeReady) {
-    Serial.println(F("[INFO] Synchronizing clock before HTTPS config request"));
-    systemTimeReady = otaEnsureTime(10000UL);
-    if (!systemTimeReady) {
-      Serial.println(F("[ERROR] System time unavailable; skipping HTTPS config request"));
-      return CONFIG_FETCH_NETWORK_ERROR;
-    }
-  }
-
-  WiFiClientSecure client;
-  otaConfigureSecureClient(client);
-#else
+  // Normal device communication uses plain HTTP (WiFiClient, not WiFiClientSecure).
+  // No time sync needed for HTTP.
   WiFiClient client;
-#endif
   HTTPClient http;
   http.setTimeout(HTTP_REQUEST_TIMEOUT_MS);
 
   String url = buildConfigUrl();
+  logNetworkDiagnostics("config-request-begin");
+  logHeapCheckpoint("config-request", "before-begin");
   if (!http.begin(client, url)) {
     Serial.println(F("[ERROR] Could not start config request"));
+    logHeapCheckpoint("config-request", "after-begin-failed");
     return CONFIG_FETCH_NETWORK_ERROR;
   }
   HttpClientGuard httpGuard(http);
+  logHeapCheckpoint("config-request", "after-begin");
 
-  if (useDeviceKey) {
-    http.addHeader("X-ESP-Device-Key", savedDeviceKey);
-  } else {
-    http.addHeader("X-ESP-Bootstrap-Key", ESP_BOOTSTRAP_KEY);
+  // Send short-lived session token instead of permanent device key / bootstrap key.
+  // Never transmit permanent credentials over unencrypted HTTP.
+  if (sessionToken.length() > 0) {
+    http.addHeader("X-ESP-Session-Token", sessionToken);
   }
 
   int code = http.GET();
@@ -625,47 +620,91 @@ static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newP
     Serial.println(HTTPClient::errorToString(code));
     Serial.print(F("[ERROR] Request URL: "));
     Serial.println(url);
-
-#if OTA_USE_HTTPS
-    char tlsError[160] = {0};
-    int tlsCode = client.getLastSSLError(tlsError, sizeof(tlsError));
-    Serial.printf("[TLS][DIAG] BearSSL error code: %d\\n", tlsCode);
-    Serial.printf("[TLS][DIAG] BearSSL detail: %s\\n",
-                  tlsError[0] ? tlsError : "(no TLS error recorded)");
-#endif
-
+    logNetworkDiagnostics("config-request-failed");
+    logHeapCheckpoint("config-request", "after-get-failed");
     return CONFIG_FETCH_NETWORK_ERROR;
   }
   if (code != 200) {
     Serial.print(F("[WARN] Config request failed, HTTP code: "));
     Serial.println(code);
+    logNetworkDiagnostics("config-request-non200");
+    logHeapCheckpoint("config-request", "after-get-non200");
     if (code == 401) return CONFIG_FETCH_KEY_REJECTED;
     if (code == 404) return CONFIG_FETCH_DEVICE_UNKNOWN;
     return CONFIG_FETCH_NETWORK_ERROR;
   }
 
+  logNetworkDiagnostics("config-request-success");
+  logHeapCheckpoint("config-request", "after-get-success");
   if (!parseConfigResponse(http, newSsid, newPassword, newStatus, newDeviceKey)) {
+    logHeapCheckpoint("config-request", "after-parse-failed");
     return CONFIG_FETCH_INVALID_PAYLOAD;
   }
+  logHeapCheckpoint("config-request", "after-parse-success");
   return CONFIG_FETCH_OK;
 }
 
 static int fetchDeviceConfig(String &newSsid, String &newPassword,
                              String &newStatus, String &newDeviceKey) {
-  // Normal polling uses the issued device key and never rotates it.
-  if (savedDeviceKey.length() > 0 && !deviceKeyRejected) {
-    int result = performConfigRequest(true, newSsid, newPassword, newStatus, newDeviceKey);
-    if (result == CONFIG_FETCH_OK) return result;
-    if (result == CONFIG_FETCH_KEY_REJECTED) {
-      deviceKeyRejected = true;
-      Serial.println(F("[WARN] Device key rejected; trying bootstrap recovery"));
-    } else {
-      return result;
+  // Ensure we have a valid session token before making the HTTP config request.
+  // Session tokens are obtained over HTTPS using permanent device credentials;
+  // they are then used for HTTP config polling without exposing permanent keys.
+  if (sessionToken.isEmpty() || millis() >= sessionTokenExpiryMs) {
+    sessionToken = "";
+    sessionTokenExpiryMs = 0;
+
+    String newDeviceKeyFromToken;
+    unsigned long expiryMs = 0;
+    bool tokenOk = otaRequestSessionToken(deviceId,
+                                          savedDeviceKey.length() > 0 && !deviceKeyRejected,
+                                          savedDeviceKey,
+                                          ESP_BOOTSTRAP_KEY,
+                                          sessionToken,
+                                          expiryMs,
+                                          newDeviceKeyFromToken);
+    if (!tokenOk) {
+      Serial.println(F("[WARN] Could not obtain session token; config polling skipped"));
+      return CONFIG_FETCH_NETWORK_ERROR;
+    }
+    sessionTokenExpiryMs = millis() + expiryMs;
+    if (newDeviceKeyFromToken.length() > 0) {
+      // Bootstrap key was used; a new device key was issued. Save it.
+      savedDeviceKey = newDeviceKeyFromToken;
+      deviceKeyRejected = false;
+      Serial.println(F("[INFO] New device key received via session token"));
     }
   }
 
-  // Bootstrap rotates the key; the raw key is returned once and saved below on success.
-  return performConfigRequest(false, newSsid, newPassword, newStatus, newDeviceKey);
+  // Make the HTTP config request using the short-lived session token.
+  int result = performConfigRequest(sessionToken, newSsid, newPassword, newStatus, newDeviceKey);
+  if (result == CONFIG_FETCH_KEY_REJECTED) {
+    // Session token invalid or expired; refresh and retry once.
+    Serial.println(F("[WARN] Session token rejected; refreshing"));
+    sessionToken = "";
+    sessionTokenExpiryMs = 0;
+
+    String newDeviceKeyFromToken;
+    unsigned long expiryMs = 0;
+    bool tokenOk = otaRequestSessionToken(deviceId,
+                                          savedDeviceKey.length() > 0 && !deviceKeyRejected,
+                                          savedDeviceKey,
+                                          ESP_BOOTSTRAP_KEY,
+                                          sessionToken,
+                                          expiryMs,
+                                          newDeviceKeyFromToken);
+    if (!tokenOk) {
+      Serial.println(F("[WARN] Could not refresh session token"));
+      return CONFIG_FETCH_NETWORK_ERROR;
+    }
+    sessionTokenExpiryMs = millis() + expiryMs;
+    if (newDeviceKeyFromToken.length() > 0) {
+      savedDeviceKey = newDeviceKeyFromToken;
+      deviceKeyRejected = false;
+    }
+
+    result = performConfigRequest(sessionToken, newSsid, newPassword, newStatus, newDeviceKey);
+  }
+  return result;
 }
 
 static void processConfigResponse(const String &newSsid, const String &newPassword,
@@ -713,6 +752,7 @@ static void processConfigResponse(const String &newSsid, const String &newPasswo
 
 static void pollConfiguration() {
   String newSsid, newPassword, newStatus, newDeviceKey;
+  logNetworkDiagnostics("poll-configuration-start");
   int result = fetchDeviceConfig(newSsid, newPassword, newStatus, newDeviceKey);
 
   if (result == CONFIG_FETCH_OK) {
@@ -788,6 +828,11 @@ void loop() {
   unsigned long now = millis();
   if (configFetchPending || now - lastPollMs >= POLL_INTERVAL_MS) {
     pollConfiguration();
+    // Yield briefly after config polling to allow TLS resources
+    // to be fully released before the next HTTPS operation.
+    yield();
+    delay(50);
+    logHeapCheckpoint("loop", "after-poll-configuration");
   }
 
   // After device identity/credentials are initialized, report the running
@@ -803,8 +848,27 @@ void loop() {
     } else {
       Serial.println(F("[OTA] Firmware version report failed; will retry"));
     }
+    logHeapCheckpoint("loop", "after-version-report");
   }
 
+#if OTA_DIAG_MODE
+  // Diagnostic mode: automatic periodic OTA checks are disabled.
+  // A one-time OTA check is triggered by sending 'o' or 'O' over Serial.
+  if (Serial.available() > 0) {
+    int incoming = Serial.read();
+    if (incoming == 'o' || incoming == 'O') {
+      otaDiagTriggerPending = true;
+      Serial.println(F("[OTA][DIAG] One-time OTA check triggered via Serial"));
+    }
+  }
+  if (otaDiagTriggerPending) {
+    otaDiagTriggerPending = false;
+    bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
+    otaRunOnce(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
+    logHeapCheckpoint("loop", "after-ota-diag-check");
+  }
+#else
+  // Normal automatic OTA scheduling (every OTA_CHECK_INTERVAL_MS).
   if (now - lastOtaCheckMs >= OTA_CHECK_INTERVAL_MS) {
     const unsigned long otaElapsed = now - lastOtaCheckMs;
     lastOtaCheckMs = now;
@@ -813,7 +877,9 @@ void loop() {
     Serial.println(F(")"));
     bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
     otaRunOnce(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
+    logHeapCheckpoint("loop", "after-ota-run-once");
   }
+#endif
 
   // Lightweight yield to feed WiFi stack / watchdog. No blocking 60s delay.
   delay(10);

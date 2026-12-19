@@ -35,6 +35,52 @@
 
 #include "ota_config.h"
 
+// Forward declaration: defined in main.cpp
+static const char *wifiStatusName(wl_status_t status);
+
+/**
+ * Logs network and heap diagnostics for a given label.
+ * Captures Wi-Fi status, RSSI, IP, and heap metrics to help correlate
+ * intermittent HTTPS failures with connectivity or memory pressure.
+ * Uses only F() macros to avoid dynamic allocation.
+ */
+static void logNetworkDiagnostics(const char *label) {
+  Serial.print(F("[NET]["));
+  Serial.print(label);
+  Serial.print(F("] WiFi="));
+  Serial.print(static_cast<int>(WiFi.status()));
+  Serial.print(F(" RSSI="));
+  Serial.print(WiFi.RSSI());
+  Serial.print(F(" IP="));
+  Serial.print(WiFi.localIP().toString());
+  Serial.print(F(" Heap="));
+  Serial.print(ESP.getFreeHeap());
+  Serial.print(F(" MaxBlock="));
+  Serial.print(ESP.getMaxFreeBlockSize());
+  Serial.print(F(" Frag="));
+  Serial.print(ESP.getHeapFragmentation());
+  Serial.println(F("%"));
+}
+
+/**
+ * Logs a heap lifecycle checkpoint for debugging TLS resource cleanup.
+ * Captures heap state at specific stages of an HTTPS request to distinguish
+ * temporary TLS allocations from persistent heap fragmentation.
+ */
+static void logHeapCheckpoint(const char *label, const char *stage) {
+  Serial.print(F("[HEAP]["));
+  Serial.print(label);
+  Serial.print(F("]["));
+  Serial.print(stage);
+  Serial.print(F("] Heap="));
+  Serial.print(ESP.getFreeHeap());
+  Serial.print(F(" MaxBlock="));
+  Serial.print(ESP.getMaxFreeBlockSize());
+  Serial.print(F(" Frag="));
+  Serial.print(ESP.getHeapFragmentation());
+  Serial.println(F("%"));
+}
+
 struct OtaCheckInfo {
   bool available = false;
   long jobId = 0;
@@ -116,6 +162,119 @@ static bool otaBeginHttp(HTTPClient &http, WiFiClient &client, const String &url
   return http.begin(client, url);
 }
 
+/**
+ * Requests a short-lived session token from the backend over HTTPS.
+ *
+ * The session token enables subsequent HTTP config polling without transmitting
+ * permanent device keys or the bootstrap secret. When authenticated via bootstrap
+ * key, the backend also rotates and returns a new device key.
+ *
+ * @param deviceId          the ESP device ID
+ * @param useDeviceKey      true to authenticate with X-ESP-Device-Key, false for bootstrap
+ * @param deviceKey         the device key (used when useDeviceKey is true)
+ * @param bootstrapKey      the bootstrap key (used when useDeviceKey is false)
+ * @param sessionTokenOut   receives the issued session token
+ * @param expiryMsOut       receives the token TTL in milliseconds
+ * @param newDeviceKeyOut   receives a new device key (only when bootstrap auth was used)
+ * @return true on success, false on transport or authentication failure
+ */
+static bool otaRequestSessionToken(const String &deviceId, bool useDeviceKey,
+                                   const String &deviceKey, const char *bootstrapKey,
+                                   String &sessionTokenOut, unsigned long &expiryMsOut,
+                                   String &newDeviceKeyOut) {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println(F("[OTA][DIAG] Session token request skipped: Wi-Fi not connected"));
+    return false;
+  }
+
+#if OTA_USE_HTTPS
+  // Time sync is required before BearSSL validates certificate dates.
+  if (!otaEnsureTime(10000UL)) {
+    Serial.println(F("[OTA] Session token request skipped: time not ready"));
+    return false;
+  }
+
+  logHeapCheckpoint("ota-session-token", "before-client");
+  WiFiClientSecure client;
+  otaConfigureSecureClient(client);
+  logHeapCheckpoint("ota-session-token", "after-config");
+#else
+  WiFiClient client;
+#endif
+  HTTPClient http;
+  http.setTimeout(OTA_HTTP_TIMEOUT_MS);
+
+  String url = String(OTA_API_BASE_URL) + F("/api/esp/ota/") + deviceId + F("/session-token");
+  Serial.print(F("[OTA][DIAG] Session token URL: "));
+  Serial.println(url);
+  logNetworkDiagnostics("ota-session-token-begin");
+  logHeapCheckpoint("ota-session-token", "before-begin");
+  if (!otaBeginHttp(http, client, url)) {
+    Serial.println(F("[OTA] Session token request failed: HTTPClient begin failed"));
+    logHeapCheckpoint("ota-session-token", "after-begin-failed");
+    logNetworkDiagnostics("ota-session-token-begin-failed");
+    return false;
+  }
+  logHeapCheckpoint("ota-session-token", "after-begin");
+  OtaHttpGuard guard(http);
+  otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
+  http.addHeader(F("Content-Type"), F("application/json"));
+
+  // Empty POST body; the endpoint only needs auth headers and the deviceId path variable.
+  unsigned long requestStart = millis();
+  int code = http.POST(String(""));
+  unsigned long requestDuration = millis() - requestStart;
+  Serial.print(F("[OTA] Session token POST duration ms="));
+  Serial.println(requestDuration);
+  logHeapCheckpoint("ota-session-token", "after-post");
+
+  if (code != 200) {
+    Serial.print(F("[OTA] Session token request failed, HTTP "));
+    Serial.println(code);
+    logNetworkDiagnostics("ota-session-token-non200");
+    return false;
+  }
+
+  logNetworkDiagnostics("ota-session-token-success");
+  String payload = http.getString();
+  StaticJsonDocument<512> doc;
+  DeserializationError err = deserializeJson(doc, payload);
+  if (err) {
+    Serial.print(F("[OTA] Session token response parse failed: "));
+    Serial.println(err.c_str());
+    return false;
+  }
+  if (!(doc["success"] | false)) {
+    Serial.println(F("[OTA] Session token request rejected: success=false"));
+    return false;
+  }
+  JsonObject data = doc["data"];
+  if (data.isNull()) {
+    Serial.println(F("[OTA] Session token response missing data object"));
+    return false;
+  }
+
+  const char *token = data["token"];
+  if (token == nullptr || strlen(token) == 0) {
+    Serial.println(F("[OTA] Session token missing in response"));
+    return false;
+  }
+  sessionTokenOut = token;
+
+  long expiresInMs = data["expiresInMs"] | 0;
+  if (expiresInMs <= 0) expiresInMs = SESSION_TOKEN_TTL_MS;
+  expiryMsOut = static_cast<unsigned long>(expiresInMs);
+
+  const char *newKey = data["deviceKey"];
+  if (newKey != nullptr && strlen(newKey) > 0) {
+    newDeviceKeyOut = newKey;
+  }
+
+  Serial.println(F("[OTA] Session token obtained successfully"));
+  logHeapCheckpoint("ota-session-token", "complete");
+  return true;
+}
+
 static void otaAbortUpdate() {
   // End() without evenIfRemaining clears any in-progress flash write and the
   // Updater's internal state. It is safe after an error and does not stage a boot.
@@ -133,7 +292,10 @@ static bool otaFetchCheck(const String &deviceId, bool useDeviceKey,
   }
 
 #if OTA_USE_HTTPS
+  logHeapCheckpoint("ota-check", "before-client");
   WiFiClientSecure client;
+  otaConfigureSecureClient(client);
+  logHeapCheckpoint("ota-check", "after-config");
 #else
   WiFiClient client;
 #endif
@@ -143,31 +305,69 @@ static bool otaFetchCheck(const String &deviceId, bool useDeviceKey,
   String url = String(OTA_API_BASE_URL) + F("/api/esp/ota/") + deviceId + F("/check");
   Serial.print(F("[OTA][DIAG] OTA check URL: "));
   Serial.println(url);
+  logNetworkDiagnostics("ota-check-begin");
+  logHeapCheckpoint("ota-check", "before-begin");
   if (!otaBeginHttp(http, client, url)) {
     Serial.println(F("[OTA][DIAG] OTA check failed: HTTPClient begin failed (connection not established)"));
+    logHeapCheckpoint("ota-check", "after-begin-failed");
+    logNetworkDiagnostics("ota-check-begin-failed");
     return false;
   }
+  logHeapCheckpoint("ota-check", "after-begin");
   OtaHttpGuard guard(http);
   otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
   Serial.println(F("[OTA][DIAG] OTA check request started (GET sending)"));
+  logNetworkDiagnostics("ota-check-pre-get");
+  logHeapCheckpoint("ota-check", "before-get");
+
+  unsigned long preGetBootMs = millis();
+  Serial.print(F("[OTA][DIAG] Pre-GET: bootMs="));
+  Serial.print(preGetBootMs);
+  Serial.print(F(" RSSI="));
+  Serial.print(WiFi.RSSI());
+  Serial.print(F(" freeHeap="));
+  Serial.print(ESP.getFreeHeap());
+  Serial.print(F(" maxBlock="));
+  Serial.print(ESP.getMaxFreeBlockSize());
+  Serial.print(F(" frag="));
+  Serial.print(ESP.getHeapFragmentation());
+  Serial.println(F("%"));
 
   Serial.print(F("[OTA][DIAG] Pre-GET heap: free="));
   Serial.print(ESP.getFreeHeap());
   Serial.print(F(" maxBlock="));
   Serial.println(ESP.getMaxFreeBlockSize());
 
+  unsigned long requestStart = millis();
   int code = http.GET();
+  unsigned long requestDuration = millis() - requestStart;
+
+  Serial.print(F("[OTA][DIAG] Post-GET: code="));
+  Serial.print(code);
+  Serial.print(F(" durationMs="));
+  Serial.println(requestDuration);
+  Serial.print(F(" freeHeap="));
+  Serial.print(ESP.getFreeHeap());
+  Serial.print(F(" maxBlock="));
+  Serial.print(ESP.getMaxFreeBlockSize());
+  Serial.print(F(" frag="));
+  Serial.print(ESP.getHeapFragmentation());
+  Serial.println(F("%"));
 
   Serial.print(F("[OTA][DIAG] Post-GET heap: free="));
   Serial.print(ESP.getFreeHeap());
   Serial.print(F(" maxBlock="));
   Serial.println(ESP.getMaxFreeBlockSize());
+  Serial.print(F("[OTA][DIAG] OTA check GET duration ms="));
+  Serial.println(requestDuration);
+  logHeapCheckpoint("ota-check", "after-get");
 
   if (code < 0) {
     Serial.print(F("[OTA][DIAG] OTA check failed: connection error, HTTPClient code "));
     Serial.println(code);
     Serial.print(F("[OTA][DIAG] HTTPClient error: "));
     Serial.println(HTTPClient::errorToString(code));
+    logNetworkDiagnostics("ota-check-failed");
 #if OTA_USE_HTTPS
     char tlsError[160] = {0};
     int tlsCode = client.getLastSSLError(tlsError, sizeof(tlsError));
@@ -183,8 +383,10 @@ static bool otaFetchCheck(const String &deviceId, bool useDeviceKey,
     Serial.println(code);
     Serial.print(F("[OTA][DIAG] HTTPClient error: "));
     Serial.println(HTTPClient::errorToString(code));
+    logNetworkDiagnostics("ota-check-non200");
     return false;
   }
+  logNetworkDiagnostics("ota-check-success");
   Serial.println(F("[OTA][DIAG] OTA check HTTP 200 OK"));
 
   String payload = http.getString();
@@ -254,7 +456,10 @@ static bool otaReportStatus(const String &deviceId, bool useDeviceKey,
                             long jobId, const char *status,
                             const char *installedVersion, const char *failureReason) {
 #if OTA_USE_HTTPS
+  logHeapCheckpoint("ota-status-report", "before-client");
   WiFiClientSecure client;
+  otaConfigureSecureClient(client);
+  logHeapCheckpoint("ota-status-report", "after-config");
 #else
   WiFiClient client;
 #endif
@@ -262,7 +467,10 @@ static bool otaReportStatus(const String &deviceId, bool useDeviceKey,
   http.setTimeout(OTA_HTTP_TIMEOUT_MS);
 
   String url = String(OTA_API_BASE_URL) + F("/api/esp/ota/") + deviceId + F("/status");
+  logNetworkDiagnostics("ota-status-report-begin");
+  logHeapCheckpoint("ota-status-report", "before-begin");
   if (!otaBeginHttp(http, client, url)) return false;
+  logHeapCheckpoint("ota-status-report", "after-begin");
   OtaHttpGuard guard(http);
   otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
   http.addHeader(F("Content-Type"), F("application/json"));
@@ -280,7 +488,24 @@ static bool otaReportStatus(const String &deviceId, bool useDeviceKey,
   }
   String body;
   serializeJson(doc, body);
-  return http.POST(body) == 200;
+
+  logNetworkDiagnostics("ota-status-report-pre-post");
+  logHeapCheckpoint("ota-status-report", "before-post");
+
+  unsigned long requestStart = millis();
+  int code = http.POST(body);
+  unsigned long requestDuration = millis() - requestStart;
+  Serial.print(F("[OTA] Status report (job="));
+  Serial.print(jobId);
+  Serial.print(F(" status="));
+  Serial.print(status);
+  Serial.print(F("): HTTP "));
+  Serial.print(code);
+  Serial.print(F(" duration ms="));
+  Serial.println(requestDuration);
+  logHeapCheckpoint("ota-status-report", "after-post");
+  logNetworkDiagnostics("ota-status-report-complete");
+  return code == 200;
 }
 
 static void otaReportFailure(const String &deviceId, bool useDeviceKey,
@@ -309,7 +534,10 @@ static bool otaReportVersion(const String &deviceId, bool useDeviceKey,
     return false;
   }
 #if OTA_USE_HTTPS
+  logHeapCheckpoint("ota-version-report", "before-client");
   WiFiClientSecure client;
+  otaConfigureSecureClient(client);
+  logHeapCheckpoint("ota-version-report", "after-config");
 #else
   WiFiClient client;
 #endif
@@ -317,10 +545,15 @@ static bool otaReportVersion(const String &deviceId, bool useDeviceKey,
   http.setTimeout(OTA_HTTP_TIMEOUT_MS);
 
   String url = String(OTA_API_BASE_URL) + F("/api/esp/ota/") + deviceId + F("/version");
+  logNetworkDiagnostics("ota-version-report-begin");
+  logHeapCheckpoint("ota-version-report", "before-begin");
   if (!otaBeginHttp(http, client, url)) {
     Serial.println(F("[OTA] Version report failed: HTTPClient begin failed"));
+    logHeapCheckpoint("ota-version-report", "after-begin-failed");
+    logNetworkDiagnostics("ota-version-report-begin-failed");
     return false;
   }
+  logHeapCheckpoint("ota-version-report", "after-begin");
   OtaHttpGuard guard(http);
   otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
   http.addHeader(F("Content-Type"), F("application/json"));
@@ -330,11 +563,20 @@ static bool otaReportVersion(const String &deviceId, bool useDeviceKey,
   String body;
   serializeJson(doc, body);
 
+  logNetworkDiagnostics("ota-version-report-pre-post");
+  logHeapCheckpoint("ota-version-report", "before-post");
+
+  unsigned long requestStart = millis();
   int code = http.POST(body);
+  unsigned long requestDuration = millis() - requestStart;
   Serial.print(F("[OTA] Version report ("));
   Serial.print(firmwareVersion);
   Serial.print(F("): HTTP "));
-  Serial.println(code);
+  Serial.print(code);
+  Serial.print(F(" duration ms="));
+  Serial.println(requestDuration);
+  logHeapCheckpoint("ota-version-report", "after-post");
+  logNetworkDiagnostics("ota-version-report-complete");
   return code == 200;
 }
 
@@ -431,7 +673,10 @@ static bool otaInstallFirmware(const OtaCheckInfo &info, const String &deviceId,
   String downloadError;
 
 #if OTA_USE_HTTPS
+  logHeapCheckpoint("ota-download", "before-client");
   WiFiClientSecure client;
+  otaConfigureSecureClient(client);
+  logHeapCheckpoint("ota-download", "after-config");
 #else
   WiFiClient client;
 #endif
@@ -440,12 +685,26 @@ static bool otaInstallFirmware(const OtaCheckInfo &info, const String &deviceId,
 
   if (!otaBeginHttp(http, client, downloadUrl)) {
     downloadError = "Could not start firmware download";
+    logHeapCheckpoint("ota-download", "after-begin-failed");
+    logNetworkDiagnostics("ota-download-begin-failed");
   } else {
+    logHeapCheckpoint("ota-download", "after-begin");
+    logNetworkDiagnostics("ota-download-begin");
     otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
 
+    logNetworkDiagnostics("ota-download-pre-get");
+    logHeapCheckpoint("ota-download", "before-get");
+
+    unsigned long requestStart = millis();
     int code = http.GET();
+    unsigned long requestDuration = millis() - requestStart;
+    Serial.print(F("[OTA] Download GET duration ms="));
+    Serial.println(requestDuration);
+    logHeapCheckpoint("ota-download", "after-get");
+
     if (code != 200) {
       downloadError = "Firmware download was rejected";
+      logNetworkDiagnostics("ota-download-non200");
     } else {
       long contentLength = http.getSize();
       if (contentLength > 0 && static_cast<size_t>(contentLength) != info.size) {
@@ -502,6 +761,7 @@ static bool otaInstallFirmware(const OtaCheckInfo &info, const String &deviceId,
 
         // Close the download HTTP connection before opening the status connection.
         http.end();
+        logHeapCheckpoint("ota-download", "after-end");
         if (!downloadError.isEmpty()) {
           // No need to keep the update running after a failed download/hash.
           otaAbortUpdate();
