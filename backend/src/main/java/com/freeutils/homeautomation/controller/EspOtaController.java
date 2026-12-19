@@ -40,10 +40,10 @@ public class EspOtaController {
 
     @PostMapping("/{deviceId}/version")
     @PreAuthorize("hasAnyAuthority('ROLE_ESP_BOOTSTRAP','ROLE_ESP_DEVICE')")
-    public ResponseEntity<ApiResponse<Void>> reportVersion(@PathVariable String deviceId,
+    public ResponseEntity<ApiResponse<OtaDtos.EspVersionReportResponse>> reportVersion(@PathVariable String deviceId,
                                                            @RequestBody OtaDtos.EspVersionReport report) {
-        otaUpdateService.reportVersion(deviceId, report.getInstalledVersion());
-        return ResponseEntity.ok(ApiResponse.ok("Firmware version reported", null));
+        OtaDtos.EspVersionReportResponse response = otaUpdateService.reportVersion(deviceId, report.getInstalledVersion());
+        return ResponseEntity.ok(ApiResponse.ok("Firmware version reported", response));
     }
 
     @GetMapping("/{deviceId}/download/{jobId}")

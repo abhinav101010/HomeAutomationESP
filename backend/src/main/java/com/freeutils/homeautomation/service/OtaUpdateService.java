@@ -40,6 +40,7 @@ public class OtaUpdateService {
     private static final int TOKEN_TTL_MINUTES = 15;
     /** Jobs stuck in DOWNLOADING/INSTALLING longer than this are considered stale. */
     private static final int STALE_JOB_TIMEOUT_MINUTES = 30;
+    private static final String OTA_TARGET_DEVICE_TYPE = "ESP8266";
 
     private final OtaUpdateJobRepository jobRepository;
     private final FirmwareReleaseRepository releaseRepository;
@@ -225,9 +226,12 @@ public class OtaUpdateService {
     }
 
     @Transactional
-    public void reportVersion(String deviceId, String version) {
+    public OtaDtos.EspVersionReportResponse reportVersion(String deviceId, String version) {
         Device device = requireEspDevice(deviceId);
-        if (version == null || !SemanticVersion.isValid(version.trim())) return;
+        if (version == null || !SemanticVersion.isValid(version.trim())) {
+            // Invalid/missing reported version: do not mutate DB state.
+            return new OtaDtos.EspVersionReportResponse(null, device.getFirmwareVersion(), false, null, null);
+        }
         String v = version.trim();
         boolean versionChanged = !v.equals(device.getFirmwareVersion());
         if (versionChanged) {
@@ -255,6 +259,35 @@ public class OtaUpdateService {
         if (!versionChanged && !reconciled) {
             log.debug("Version report for device {} is unchanged ({}); no-op", deviceId, v);
         }
+
+        // Report back whether an eligible update is currently available for this device.
+        // This does not bypass approval/token/signature/SHA checks; ESP still performs OTA check/download flow.
+        boolean updateAvailable = false;
+        String availableVersion = null;
+        Long availableJobId = null;
+        OtaUpdateJob candidate = jobRepository.findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(device.getId(),
+                EnumSet.of(OtaUpdateJob.Status.APPROVED, OtaUpdateJob.Status.DOWNLOADING)).orElse(null);
+        if (candidate != null) {
+            FirmwareRelease release = releaseRepository.findById(candidate.getFirmwareReleaseId()).orElse(null);
+            if (release != null && release.isActive()
+                    && OTA_TARGET_DEVICE_TYPE.equalsIgnoreCase(release.getTargetDeviceType())) {
+                String installed = device.getFirmwareVersion();
+                boolean eligible = true;
+                if (installed != null && SemanticVersion.isValid(installed) && SemanticVersion.isValid(release.getVersion())) {
+                    eligible = SemanticVersion.compare(installed, release.getVersion()) < 0;
+                } else if (installed == null) {
+                    eligible = true; // unknown installed version: allow update path
+                } else if (!SemanticVersion.isValid(installed)) {
+                    eligible = true; // malformed stored version: treat as needing update/report reconciliation
+                }
+                if (eligible) {
+                    updateAvailable = true;
+                    availableVersion = release.getVersion();
+                    availableJobId = candidate.getId();
+                }
+            }
+        }
+        return new OtaDtos.EspVersionReportResponse(v, device.getFirmwareVersion(), updateAvailable, availableVersion, availableJobId);
     }
 
     public FirmwareRelease authorizeDownload(String deviceId, Long jobId, String token) {

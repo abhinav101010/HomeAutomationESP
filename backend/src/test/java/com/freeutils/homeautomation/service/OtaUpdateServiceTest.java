@@ -330,12 +330,16 @@ class OtaUpdateServiceTest {
         when(releaseRepository.findById(1L)).thenReturn(Optional.of(release));
         when(jobRepository.save(any(OtaUpdateJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        service.reportVersion(device.getUniqueId(), "1.2.0");
+        OtaDtos.EspVersionReportResponse response = service.reportVersion(device.getUniqueId(), "1.2.0");
 
         assertEquals("1.2.0", device.getFirmwareVersion());
         assertEquals(OtaUpdateJob.Status.SUCCESS, job.getStatus());
         assertNotNull(job.getCompletedAt());
         assertNull(job.getDownloadTokenHash());
+        assertNotNull(response);
+        assertEquals("1.2.0", response.getReportedVersion());
+        assertEquals("1.2.0", response.getInstalledFirmwareVersion());
+        assertFalse(response.isUpdateAvailable());
         verify(deviceRepository).save(device);
         verify(jobRepository).save(job);
     }
@@ -351,9 +355,11 @@ class OtaUpdateServiceTest {
                 org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
                 .thenReturn(List.of());
 
-        service.reportVersion(device.getUniqueId(), "1.2.0");
+        OtaDtos.EspVersionReportResponse response = service.reportVersion(device.getUniqueId(), "1.2.0");
 
         assertEquals("1.2.0", device.getFirmwareVersion());
+        assertFalse(response.isUpdateAvailable());
+        assertEquals("1.2.0", response.getInstalledFirmwareVersion());
         verify(deviceRepository, never()).save(any());
         verify(jobRepository, never()).save(any());
     }
@@ -369,10 +375,62 @@ class OtaUpdateServiceTest {
                 org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
                 .thenReturn(List.of());
 
-        service.reportVersion(device.getUniqueId(), "1.0.1");
+        OtaDtos.EspVersionReportResponse response = service.reportVersion(device.getUniqueId(), "1.0.1");
 
         assertEquals("1.0.1", device.getFirmwareVersion());
+        assertEquals("1.0.1", response.getInstalledFirmwareVersion());
         verify(deviceRepository).save(device);
+    }
+
+    @Test
+    void reportVersionIndicatesUpdateAvailableForOlderInstalledVersion() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion("1.0.0");
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        FirmwareRelease release = release(1L, "1.0.1");
+        release.setActive(true);
+        release.setTargetDeviceType("ESP8266");
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findByDeviceIdAndStatusIn(eq(10L),
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(List.of());
+        when(jobRepository.findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(eq(10L),
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(Optional.of(job));
+        when(releaseRepository.findById(1L)).thenReturn(Optional.of(release));
+
+        OtaDtos.EspVersionReportResponse response = service.reportVersion(device.getUniqueId(), "1.0.0");
+
+        assertTrue(response.isUpdateAvailable());
+        assertEquals("1.0.1", response.getAvailableVersion());
+        assertEquals(99L, response.getJobId());
+    }
+
+    @Test
+    void reportVersionDoesNotOfferDowngradeWhenInstalledIsNewer() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion("1.0.2");
+        OtaUpdateJob job = job(99L, 10L, 1L, OtaUpdateJob.Status.APPROVED);
+        FirmwareRelease release = release(1L, "1.0.1");
+        release.setActive(true);
+        release.setTargetDeviceType("ESP8266");
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findByDeviceIdAndStatusIn(eq(10L),
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(List.of());
+        when(jobRepository.findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(eq(10L),
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(Optional.of(job));
+        when(releaseRepository.findById(1L)).thenReturn(Optional.of(release));
+
+        OtaDtos.EspVersionReportResponse response = service.reportVersion(device.getUniqueId(), "1.0.2");
+
+        assertFalse(response.isUpdateAvailable());
+        assertNull(response.getAvailableVersion());
     }
 
     @Test

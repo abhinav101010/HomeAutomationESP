@@ -128,4 +128,28 @@ public class OtaDtos {
         public String getInstalledVersion() { return installedVersion; }
         public void setInstalledVersion(String installedVersion) { this.installedVersion = installedVersion; }
     }
+
+    public static class EspVersionReportResponse {
+        private String reportedVersion;
+        private String installedFirmwareVersion;
+        private boolean updateAvailable;
+        private String availableVersion;
+        private Long jobId;
+
+        public EspVersionReportResponse() {}
+        public EspVersionReportResponse(String reportedVersion, String installedFirmwareVersion,
+                                        boolean updateAvailable, String availableVersion, Long jobId) {
+            this.reportedVersion = reportedVersion;
+            this.installedFirmwareVersion = installedFirmwareVersion;
+            this.updateAvailable = updateAvailable;
+            this.availableVersion = availableVersion;
+            this.jobId = jobId;
+        }
+
+        public String getReportedVersion() { return reportedVersion; }
+        public String getInstalledFirmwareVersion() { return installedFirmwareVersion; }
+        public boolean isUpdateAvailable() { return updateAvailable; }
+        public String getAvailableVersion() { return availableVersion; }
+        public Long getJobId() { return jobId; }
+    }
 }
