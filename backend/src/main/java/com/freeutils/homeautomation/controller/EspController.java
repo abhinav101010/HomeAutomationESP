@@ -22,7 +22,7 @@ public class EspController {
     }
 
     @GetMapping("/config/{deviceId}")
-    @PreAuthorize("hasAnyAuthority('ROLE_ESP_BOOTSTRAP','ROLE_ESP_DEVICE','ROLE_ESP_SESSION')")
+    @PreAuthorize("hasAnyAuthority('ROLE_ESP_BOOTSTRAP','ROLE_ESP_DEVICE','ROLE_ESP_HTTP_DEVICE')")
     public ResponseEntity<ApiResponse<EspConfigResponse>> getConfig(@PathVariable String deviceId) {
         return espDeviceService.getConfig(deviceId);
     }

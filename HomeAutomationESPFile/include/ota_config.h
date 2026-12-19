@@ -35,8 +35,11 @@ static const char *OTA_API_BASE_URL = "http://192.168.1.2:18080";
 static const char *OTA_TARGET_DEVICE_TYPE = "ESP8266";
 
 // Exact ESP authentication header names used by the backend filter.
+// OTA headers (HTTPS only):
 static const char *OTA_HEADER_BOOTSTRAP_KEY = "X-ESP-Bootstrap-Key";
 static const char *OTA_HEADER_DEVICE_KEY = "X-ESP-Device-Key";
+// Normal communication header (HTTP only, dedicated key separate from OTA):
+static const char *HEADER_HTTP_DEVICE_KEY = "X-ESP-HTTP-Device-Key";
 
 // Timing and limits.
 static const unsigned long OTA_CHECK_INTERVAL_MS = 60000UL;
@@ -44,9 +47,6 @@ static const unsigned long OTA_HTTP_TIMEOUT_MS = 30000UL;
 static const uint32_t OTA_MAX_FIRMWARE_SIZE = 1024UL * 1024UL;
 static const size_t OTA_SIGNATURE_MAX_BYTES = 512;
 static const size_t OTA_BUFFER_SIZE = 1024;
-
-// Session token TTL for HTTP config polling (10 minutes).
-static const unsigned long SESSION_TOKEN_TTL_MS = 10UL * 60UL * 1000UL;
 
 // Controlled OTA diagnostic mode. When enabled (1), automatic periodic OTA
 // checks are disabled so that OTA GET can be triggered manually via Serial

@@ -99,9 +99,10 @@ static const unsigned long VERSION_REPORT_RETRY_MS = 10000;
 static bool otaDiagTriggerPending = false;
 #endif
 
-// Short-lived session token for HTTP config polling (obtained over HTTPS).
-static String sessionToken;
-static unsigned long sessionTokenExpiryMs = 0;
+// Dedicated HTTP device key for normal configuration polling over plain HTTP.
+// This key is separate from the OTA device key and is only valid for
+// GET /api/esp/config/{deviceId}. It is never used for OTA endpoints.
+static String savedHttpDeviceKey;
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -232,7 +233,7 @@ static bool readFileToString(const char *path, String &out) {
 
 /** Parses and validates saved/written config JSON. Never logs field values. */
 static bool parseConfigJson(const String &json, String *ssidOut, String *passwordOut,
-                            String *keyOut, String *statusOut) {
+                            String *keyOut, String *httpKeyOut, String *statusOut) {
   StaticJsonDocument<1024> doc;
   DeserializationError err = deserializeJson(doc, json);
   if (err) {
@@ -244,6 +245,7 @@ static bool parseConfigJson(const String &json, String *ssidOut, String *passwor
   const char *s = doc["ssid"];
   const char *p = doc["password"];
   const char *k = doc["deviceKey"];
+  const char *hk = doc["httpDeviceKey"];
   const char *st = doc["d_status"];
 
   if (s == nullptr || strlen(s) == 0) {
@@ -272,14 +274,16 @@ static bool parseConfigJson(const String &json, String *ssidOut, String *passwor
   if (ssidOut != nullptr) *ssidOut = String(s);
   if (passwordOut != nullptr) *passwordOut = String(p);
   if (keyOut != nullptr) *keyOut = String(k);
+  if (httpKeyOut != nullptr) *httpKeyOut = (hk != nullptr && strlen(hk) > 0) ? String(hk) : String("");
   if (statusOut != nullptr) *statusOut = parsedStatus;
   return true;
 }
 
-static bool loadConfig(String &ssid, String &password, String &deviceKey, String &status) {
+static bool loadConfig(String &ssid, String &password, String &deviceKey, String &httpDeviceKey, String &status) {
   ssid = "";
   password = "";
   deviceKey = "";
+  httpDeviceKey = "";
   status = "0000";
 
   if (!fsMounted) return false;
@@ -294,11 +298,12 @@ static bool loadConfig(String &ssid, String &password, String &deviceKey, String
     return false;
   }
 
-  if (!parseConfigJson(json, &ssid, &password, &deviceKey, &status)) {
+  if (!parseConfigJson(json, &ssid, &password, &deviceKey, &httpDeviceKey, &status)) {
     Serial.println(F("[WARN] Saved config rejected; using fallback Wi-Fi"));
     ssid = "";
     password = "";
     deviceKey = "";
+    httpDeviceKey = "";
     status = "0000";
     return false;
   }
@@ -326,9 +331,9 @@ static bool writeConfigFile(const char *path, const String &json) {
 
   // Validate what was actually written before accepting it.
   String verify;
-  String checkSsid, checkPassword, checkKey, checkStatus;
+  String checkSsid, checkPassword, checkKey, checkHttpKey, checkStatus;
   if (!readFileToString(path, verify)
-      || !parseConfigJson(verify, &checkSsid, &checkPassword, &checkKey, &checkStatus)) {
+      || !parseConfigJson(verify, &checkSsid, &checkPassword, &checkKey, &checkHttpKey, &checkStatus)) {
     Serial.println(F("[ERROR] Written config failed validation"));
     LittleFS.remove(path);
     return false;
@@ -347,9 +352,10 @@ static bool restoreBackup() {
 }
 
 static bool saveConfig(const String &ssid, const String &password,
-                       const String &deviceKey, const String &status) {
+                       const String &deviceKey, const String &httpDeviceKey,
+                       const String &status) {
   // Never persist empty credentials/keys or an invalid status over valid values.
-  if (ssid.length() == 0 || password.length() == 0 || deviceKey.length() == 0
+  if (ssid.length() == 0 || password.length() == 0 || deviceKey == nullptr || deviceKey.length() == 0
       || !isValidStatus(status)) {
     Serial.println(F("[WARN] Refusing to save empty or invalid config values"));
     return false;
@@ -363,6 +369,9 @@ static bool saveConfig(const String &ssid, const String &password,
   doc["ssid"] = ssid;
   doc["password"] = password;
   doc["deviceKey"] = deviceKey;
+  if (httpDeviceKey.length() > 0) {
+    doc["httpDeviceKey"] = httpDeviceKey;
+  }
   doc["d_status"] = status;
 
   String json;
@@ -401,9 +410,9 @@ static bool saveConfig(const String &ssid, const String &password,
 
   // Final validation after replacement.
   String verify;
-  String checkSsid, checkPassword, checkKey, checkStatus;
+  String checkSsid, checkPassword, checkKey, checkHttpKey, checkStatus;
   if (!readFileToString(CONFIG_FILE, verify)
-      || !parseConfigJson(verify, &checkSsid, &checkPassword, &checkKey, &checkStatus)) {
+      || !parseConfigJson(verify, &checkSsid, &checkPassword, &checkKey, &checkHttpKey, &checkStatus)) {
     Serial.println(F("[ERROR] Replaced config failed validation; restoring previous file"));
     LittleFS.remove(CONFIG_FILE);
     restoreBackup();
@@ -530,7 +539,7 @@ static String buildConfigUrl() {
 }
 
 static bool parseConfigResponse(HTTPClient &http, String &newSsid, String &newPassword,
-                                String &newStatus, String &newDeviceKey) {
+                                String &newStatus, String &newDeviceKey, String &newHttpDeviceKey) {
   String payload = http.getString();
   if (payload.length() == 0) {
     Serial.println(F("[WARN] Empty config response"));
@@ -561,6 +570,7 @@ static bool parseConfigResponse(HTTPClient &http, String &newSsid, String &newPa
   const char *pass = data["password"];
   const char *status = data["d_status"];
   const char *key = data["deviceKey"];
+  const char *httpKey = data["httpDeviceKey"];
 
   if (id == nullptr || strcmp(id, deviceId.c_str()) != 0) {
     Serial.println(F("[WARN] Config device ID mismatch"));
@@ -584,15 +594,16 @@ static bool parseConfigResponse(HTTPClient &http, String &newSsid, String &newPa
   newPassword = String(pass);
   newStatus = String(status);
   newDeviceKey = (key != nullptr && strlen(key) > 0) ? String(key) : String("");
+  newHttpDeviceKey = (httpKey != nullptr && strlen(httpKey) > 0) ? String(httpKey) : String("");
   return true;
 }
 
-static int performConfigRequest(const String &sessionToken, String &newSsid, String &newPassword,
-                                String &newStatus, String &newDeviceKey) {
+static int performConfigRequest(const String &httpDeviceKey, String &newSsid, String &newPassword,
+                                String &newStatus, String &newDeviceKey, String &newHttpDeviceKey) {
   if (WiFi.status() != WL_CONNECTED) return CONFIG_FETCH_NETWORK_ERROR;
 
   // Normal device communication uses plain HTTP (WiFiClient, not WiFiClientSecure).
-  // No time sync needed for HTTP.
+  // No time sync needed for HTTP. No TLS initialization.
   WiFiClient client;
   HTTPClient http;
   http.setTimeout(HTTP_REQUEST_TIMEOUT_MS);
@@ -608,10 +619,11 @@ static int performConfigRequest(const String &sessionToken, String &newSsid, Str
   HttpClientGuard httpGuard(http);
   logHeapCheckpoint("config-request", "after-begin");
 
-  // Send short-lived session token instead of permanent device key / bootstrap key.
-  // Never transmit permanent credentials over unencrypted HTTP.
-  if (sessionToken.length() > 0) {
-    http.addHeader("X-ESP-Session-Token", sessionToken);
+  // Send dedicated HTTP device key over plain HTTP. This key is separate from
+  // OTA credentials and is only valid for the config endpoint. Never transmit
+  // OTA device keys or bootstrap secrets over unencrypted HTTP.
+  if (httpDeviceKey.length() > 0) {
+    http.addHeader("X-ESP-HTTP-Device-Key", httpDeviceKey);
   }
 
   int code = http.GET();
@@ -636,7 +648,7 @@ static int performConfigRequest(const String &sessionToken, String &newSsid, Str
 
   logNetworkDiagnostics("config-request-success");
   logHeapCheckpoint("config-request", "after-get-success");
-  if (!parseConfigResponse(http, newSsid, newPassword, newStatus, newDeviceKey)) {
+  if (!parseConfigResponse(http, newSsid, newPassword, newStatus, newDeviceKey, newHttpDeviceKey)) {
     logHeapCheckpoint("config-request", "after-parse-failed");
     return CONFIG_FETCH_INVALID_PAYLOAD;
   }
@@ -645,74 +657,33 @@ static int performConfigRequest(const String &sessionToken, String &newSsid, Str
 }
 
 static int fetchDeviceConfig(String &newSsid, String &newPassword,
-                             String &newStatus, String &newDeviceKey) {
-  // Ensure we have a valid session token before making the HTTP config request.
-  // Session tokens are obtained over HTTPS using permanent device credentials;
-  // they are then used for HTTP config polling without exposing permanent keys.
-  if (sessionToken.isEmpty() || millis() >= sessionTokenExpiryMs) {
-    sessionToken = "";
-    sessionTokenExpiryMs = 0;
-
-    String newDeviceKeyFromToken;
-    unsigned long expiryMs = 0;
-    bool tokenOk = otaRequestSessionToken(deviceId,
-                                          savedDeviceKey.length() > 0 && !deviceKeyRejected,
-                                          savedDeviceKey,
-                                          ESP_BOOTSTRAP_KEY,
-                                          sessionToken,
-                                          expiryMs,
-                                          newDeviceKeyFromToken);
-    if (!tokenOk) {
-      Serial.println(F("[WARN] Could not obtain session token; config polling skipped"));
-      return CONFIG_FETCH_NETWORK_ERROR;
-    }
-    sessionTokenExpiryMs = millis() + expiryMs;
-    if (newDeviceKeyFromToken.length() > 0) {
-      // Bootstrap key was used; a new device key was issued. Save it.
-      savedDeviceKey = newDeviceKeyFromToken;
-      deviceKeyRejected = false;
-      Serial.println(F("[INFO] New device key received via session token"));
-    }
+                             String &newStatus, String &newDeviceKey, String &newHttpDeviceKey) {
+  // Normal config polling uses the dedicated HTTP device key over plain HTTP.
+  // No session token, no HTTPS, no TLS initialization. If the HTTP device key
+  // is not yet provisioned, config polling is skipped until it is available.
+  if (savedHttpDeviceKey.length() == 0) {
+    Serial.println(F("[WARN] HTTP device key not provisioned; config polling skipped"));
+    return CONFIG_FETCH_NETWORK_ERROR;
   }
 
-  // Make the HTTP config request using the short-lived session token.
-  int result = performConfigRequest(sessionToken, newSsid, newPassword, newStatus, newDeviceKey);
+  // Make the HTTP config request using the dedicated HTTP device key.
+  int result = performConfigRequest(savedHttpDeviceKey, newSsid, newPassword, newStatus, newDeviceKey, newHttpDeviceKey);
   if (result == CONFIG_FETCH_KEY_REJECTED) {
-    // Session token invalid or expired; refresh and retry once.
-    Serial.println(F("[WARN] Session token rejected; refreshing"));
-    sessionToken = "";
-    sessionTokenExpiryMs = 0;
-
-    String newDeviceKeyFromToken;
-    unsigned long expiryMs = 0;
-    bool tokenOk = otaRequestSessionToken(deviceId,
-                                          savedDeviceKey.length() > 0 && !deviceKeyRejected,
-                                          savedDeviceKey,
-                                          ESP_BOOTSTRAP_KEY,
-                                          sessionToken,
-                                          expiryMs,
-                                          newDeviceKeyFromToken);
-    if (!tokenOk) {
-      Serial.println(F("[WARN] Could not refresh session token"));
-      return CONFIG_FETCH_NETWORK_ERROR;
-    }
-    sessionTokenExpiryMs = millis() + expiryMs;
-    if (newDeviceKeyFromToken.length() > 0) {
-      savedDeviceKey = newDeviceKeyFromToken;
-      deviceKeyRejected = false;
-    }
-
-    result = performConfigRequest(sessionToken, newSsid, newPassword, newStatus, newDeviceKey);
+    // HTTP device key rejected; do not retry endlessly. Log and back off.
+    Serial.println(F("[WARN] HTTP device key rejected; config polling paused"));
+    return CONFIG_FETCH_KEY_REJECTED;
   }
   return result;
 }
 
 static void processConfigResponse(const String &newSsid, const String &newPassword,
-                                  const String &newStatus, const String &newDeviceKey) {
+                                  const String &newStatus, const String &newDeviceKey,
+                                  const String &newHttpDeviceKey) {
   String nextSsid = (newSsid.length() > 0) ? newSsid : savedSsid;
   String nextPassword = (newPassword.length() > 0) ? newPassword : savedPassword;
   String nextStatus = isValidStatus(newStatus) ? newStatus : lastStatus;
   String nextKey = (newDeviceKey.length() > 0) ? newDeviceKey : savedDeviceKey;
+  String nextHttpKey = (newHttpDeviceKey.length() > 0) ? newHttpDeviceKey : savedHttpDeviceKey;
 
   if (nextSsid.length() == 0 || nextPassword.length() == 0 || nextKey.length() == 0
       || !isValidStatus(nextStatus)) {
@@ -722,15 +693,17 @@ static void processConfigResponse(const String &newSsid, const String &newPasswo
 
   bool credsChanged = (nextSsid != savedSsid || nextPassword != savedPassword);
   bool keyChanged = (newDeviceKey.length() > 0 && newDeviceKey != savedDeviceKey);
+  bool httpKeyChanged = (newHttpDeviceKey.length() > 0 && newHttpDeviceKey != savedHttpDeviceKey);
   bool statusChanged = (nextStatus != lastStatus);
   bool saveSucceeded = false;
 
-  if (credsChanged || keyChanged || statusChanged) {
-    saveSucceeded = saveConfig(nextSsid, nextPassword, nextKey, nextStatus);
+  if (credsChanged || keyChanged || httpKeyChanged || statusChanged) {
+    saveSucceeded = saveConfig(nextSsid, nextPassword, nextKey, nextHttpKey, nextStatus);
     if (saveSucceeded) {
       savedSsid = nextSsid;
       savedPassword = nextPassword;
       savedDeviceKey = nextKey;
+      savedHttpDeviceKey = nextHttpKey;
       if (newDeviceKey.length() > 0) deviceKeyRejected = false;
     } else {
       Serial.println(F("[WARN] Could not persist updated config"));
@@ -751,12 +724,12 @@ static void processConfigResponse(const String &newSsid, const String &newPasswo
 }
 
 static void pollConfiguration() {
-  String newSsid, newPassword, newStatus, newDeviceKey;
+  String newSsid, newPassword, newStatus, newDeviceKey, newHttpDeviceKey;
   logNetworkDiagnostics("poll-configuration-start");
-  int result = fetchDeviceConfig(newSsid, newPassword, newStatus, newDeviceKey);
+  int result = fetchDeviceConfig(newSsid, newPassword, newStatus, newDeviceKey, newHttpDeviceKey);
 
   if (result == CONFIG_FETCH_OK) {
-    processConfigResponse(newSsid, newPassword, newStatus, newDeviceKey);
+    processConfigResponse(newSsid, newPassword, newStatus, newDeviceKey, newHttpDeviceKey);
   } else if (result == CONFIG_FETCH_INVALID_PAYLOAD) {
     Serial.println(F("[WARN] Ignoring invalid configuration payload"));
   } else if (result == CONFIG_FETCH_DEVICE_UNKNOWN) {
@@ -792,7 +765,7 @@ void setup() {
     Serial.println(F("[WARN] Continuing without persistent config"));
   }
 
-  bool configLoaded = loadConfig(savedSsid, savedPassword, savedDeviceKey, lastStatus);
+  bool configLoaded = loadConfig(savedSsid, savedPassword, savedDeviceKey, savedHttpDeviceKey, lastStatus);
   // Restore the last valid status before any network activity; malformed status is never applied.
   applyDeviceStatus(configLoaded ? lastStatus : String("0000"));
 
