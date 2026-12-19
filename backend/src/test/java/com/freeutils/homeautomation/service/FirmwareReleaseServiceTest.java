@@ -1,15 +1,13 @@
 package com.freeutils.homeautomation.service;
 
-import com.freeutils.homeautomation.entity.Device;
+import com.freeutils.homeautomation.dto.FirmwareReleaseDtos;
 import com.freeutils.homeautomation.entity.FirmwareRelease;
-import com.freeutils.homeautomation.entity.OtaUpdateJob;
 import com.freeutils.homeautomation.exception.BadRequestException;
 import com.freeutils.homeautomation.exception.ConflictException;
+import com.freeutils.homeautomation.exception.ResourceNotFoundException;
 import com.freeutils.homeautomation.ota.AdminGuard;
 import com.freeutils.homeautomation.ota.FirmwareSigner;
-import com.freeutils.homeautomation.repository.DeviceRepository;
 import com.freeutils.homeautomation.repository.FirmwareReleaseRepository;
-import com.freeutils.homeautomation.repository.OtaUpdateJobRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -27,14 +25,15 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
+/**
+ * Tests for firmware release management (publish/activate) used by the simplified OTA flow.
+ */
 class FirmwareReleaseServiceTest {
 
     @TempDir
     Path storageDir;
 
     private FirmwareReleaseRepository releaseRepository;
-    private OtaUpdateJobRepository jobRepository;
-    private DeviceRepository deviceRepository;
     private AdminGuard adminGuard;
     private FirmwareSigner signer;
     private FirmwareReleaseService service;
@@ -42,8 +41,6 @@ class FirmwareReleaseServiceTest {
     @BeforeEach
     void setUp() {
         releaseRepository = mock(FirmwareReleaseRepository.class);
-        jobRepository = mock(OtaUpdateJobRepository.class);
-        deviceRepository = mock(DeviceRepository.class);
         adminGuard = mock(AdminGuard.class);
         signer = mock(FirmwareSigner.class);
         when(signer.isConfigured()).thenReturn(true);
@@ -53,9 +50,8 @@ class FirmwareReleaseServiceTest {
             if (release.getId() == null) release.setId(1L);
             return release;
         });
-        when(jobRepository.save(any(OtaUpdateJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
-        service = new FirmwareReleaseService(releaseRepository, jobRepository, deviceRepository, adminGuard,
-                signer, storageDir.toString(), "https://homeautomationesp.freeutils.store", "ESP8266", false);
+        service = new FirmwareReleaseService(releaseRepository, adminGuard, signer,
+                storageDir.toString(), "ESP8266");
     }
 
     @Test
@@ -101,7 +97,7 @@ class FirmwareReleaseServiceTest {
     }
 
     @Test
-    void uploadRequiresConfiguredSigningKey() {
+    void uploadRejectsMissingSigningKey() {
         when(signer.isConfigured()).thenReturn(false);
         MockMultipartFile file = new MockMultipartFile("file", "firmware.bin",
                 "application/octet-stream", new byte[]{(byte) 0xE9, 1, 2, 3, 4, 5, 6, 7});
@@ -111,87 +107,55 @@ class FirmwareReleaseServiceTest {
     }
 
     @Test
-    void publishCreatesAvailableJobForRegisteredDevices() {
-        FirmwareRelease release = release(1L, "1.2.0", true);
+    void publishActivatesReleaseForAutomaticUpdates() {
+        FirmwareRelease release = release(1L, "1.2.0", false);
         when(releaseRepository.findById(1L)).thenReturn(Optional.of(release));
-        when(releaseRepository.findByActiveTrue()).thenReturn(List.of());
-        Device device = device(10L, 42L);
-        when(deviceRepository.findAll()).thenReturn(List.of(device));
-        when(jobRepository.findTopByDeviceIdAndFirmwareReleaseIdOrderByRequestedAtDesc(10L, 1L))
-                .thenReturn(Optional.empty());
-        when(jobRepository.findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(
-                eq(10L), org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
-                .thenReturn(Optional.empty());
 
         service.setActive(1L, true);
 
-        ArgumentCaptor<OtaUpdateJob> captor = ArgumentCaptor.forClass(OtaUpdateJob.class);
-        verify(jobRepository).save(captor.capture());
-        assertEquals(10L, captor.getValue().getDeviceId());
-        assertEquals(1L, captor.getValue().getFirmwareReleaseId());
-        assertEquals(OtaUpdateJob.Status.AVAILABLE, captor.getValue().getStatus());
+        assertTrue(release.isActive());
+        verify(releaseRepository).save(release);
+        // setActive loads the release entity; no OTA jobs are created.
+        verify(releaseRepository).findById(1L);
     }
 
     @Test
-    void downloadBaseUrlValidation_allowsProductionHttps() {
-        assertEquals("https://homeautomationesp.freeutils.store",
-                FirmwareReleaseService.validateDownloadBaseUrl("https://homeautomationesp.freeutils.store/", false));
+    void deactivateReleaseMakesItIneligible() {
+        FirmwareRelease release = release(1L, "1.2.0", true);
+        when(releaseRepository.findById(1L)).thenReturn(Optional.of(release));
+
+        service.setActive(1L, false);
+
+        assertFalse(release.isActive());
     }
 
     @Test
-    void downloadBaseUrlValidation_allowsLocalHttpWhenExplicitlyEnabled() {
-        assertEquals("http://192.168.1.2:18080",
-                FirmwareReleaseService.validateDownloadBaseUrl("http://192.168.1.2:18080/", true));
-        assertEquals("http://localhost:18080",
-                OtaUpdateService.validateDownloadBaseUrl("http://localhost:18080", true));
-        assertEquals("http://10.0.0.5:18080",
-                OtaUpdateService.validateDownloadBaseUrl("http://10.0.0.5:18080", true));
-        assertEquals("http://172.16.0.10:18080",
-                OtaUpdateService.validateDownloadBaseUrl("http://172.16.0.10:18080", true));
-        assertEquals("http://172.31.255.255:18080",
-                OtaUpdateService.validateDownloadBaseUrl("http://172.31.255.255:18080", true));
+    void listReleasesRequiresAdminAndReturnsStoredReleases() {
+        FirmwareRelease release = release(1L, "1.2.0", true);
+        when(releaseRepository.findByActiveTrueOrderByCreatedAtDesc()).thenReturn(List.of(release));
+
+        List<FirmwareReleaseDtos.ReleaseResponse> result = service.listReleases(true);
+
+        assertEquals(1, result.size());
+        assertEquals("1.2.0", result.get(0).getVersion());
+        assertTrue(result.get(0).isActive());
     }
 
     @Test
-    void downloadBaseUrlValidation_rejectsLocalHttpWhenNotEnabled() {
-        assertThrows(IllegalStateException.class,
-                () -> FirmwareReleaseService.validateDownloadBaseUrl("http://192.168.1.2:18080", false));
-    }
+    void getActiveReleaseEntityRejectsInactiveRelease() {
+        FirmwareRelease release = release(1L, "1.2.0", false);
+        when(releaseRepository.findById(1L)).thenReturn(Optional.of(release));
 
-    @Test
-    void downloadBaseUrlValidation_rejectsPublicHttpEvenWhenEnabled() {
-        assertThrows(IllegalStateException.class,
-                () -> FirmwareReleaseService.validateDownloadBaseUrl("http://example.com/firmware", true));
-        assertThrows(IllegalStateException.class,
-                () -> OtaUpdateService.validateDownloadBaseUrl("http://64.227.137.101:8080", true));
-    }
-
-    @Test
-    void downloadBaseUrlValidation_rejectsIncorrectHttpsHost() {
-        assertThrows(IllegalStateException.class,
-                () -> FirmwareReleaseService.validateDownloadBaseUrl("https://example.com", false));
-    }
-
-    @Test
-    void downloadBaseUrlValidation_rejectsInvalidOrUnsupportedUrls() {
-        assertThrows(IllegalStateException.class,
-                () -> FirmwareReleaseService.validateDownloadBaseUrl("not-a-url", false));
-        assertThrows(IllegalStateException.class,
-                () -> OtaUpdateService.validateDownloadBaseUrl("ftp://homeautomationesp.freeutils.store", false));
+        assertThrows(ResourceNotFoundException.class, () -> service.getActiveReleaseEntity(1L));
     }
 
     private static FirmwareRelease release(long id, String version, boolean active) {
-        FirmwareRelease release = new FirmwareRelease();
-        release.setId(id);
-        release.setVersion(version);
-        release.setActive(active);
-        return release;
-    }
-
-    private static Device device(long id, long ownerId) {
-        Device device = new Device();
-        device.setId(id);
-        device.setOwnerId(ownerId);
-        return device;
+        FirmwareRelease r = new FirmwareRelease();
+        r.setId(id);
+        r.setVersion(version);
+        r.setActive(active);
+        r.setTargetDeviceType("ESP8266");
+        r.setPriority(FirmwareRelease.Priority.RECOMMENDED);
+        return r;
     }
 }

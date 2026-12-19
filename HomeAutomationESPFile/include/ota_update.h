@@ -2,22 +2,26 @@
 #define OTA_UPDATE_H
 
 // -----------------------------------------------------------------------------
-// Secure OTA helper shared by PlatformIO src/main.cpp and the legacy .ino.
+// Simplified automatic OTA helper.
 //
-// Flow:
-//   1. GET /api/esp/ota/{deviceId}/check using existing ESP headers.
-//   2. Download the approved binary from the returned URL.
-//   3. Verify SHA-256 and the publisher RSA signature before installing.
-//   4. Report progress/result and reboot only after a valid image.
+// Flow (single endpoint, used for both version reporting and update checking):
+//   1. POST /api/esp/ota/{deviceId}/check  body: {"installedVersion": "..."}
+//   2. Backend persists the reported version (d_firmware_version) and compares it
+//      against the latest active published release.
+//   3a. No update: JSON {updateAvailable:false, currentVersion, latestVersion}.
+//   3b. Update available: firmware BIN as the body with X-OTA-* verification
+//       headers and Content-Type: application/octet-stream.
+//   4. ESP downloads the binary stream directly into the ESP8266 Updater,
+//      verifies target device type, size, SHA-256 and the RSA signature,
+//      then restarts ONLY after Update.end() succeeds.
 //
-// Production (OTA_USE_HTTPS=1, default): HTTPS with X509 trust anchors, BearSSL
-// hostname validation, and NTP time sync. No insecure TLS fallback.
-// Local trusted LAN testing (OTA_USE_HTTPS=0): plain HTTP to the configured
-// local backend only. SHA-256 and RSA signature verification still run before
-// installation.
+// Production (OTA_USE_HTTPS=1, default): HTTPS with strict TLS validation.
+// Local trusted LAN testing (OTA_USE_HTTPS=0): plain HTTP to the local backend.
+// SHA-256 and RSA signature verification always run before installation.
 //
-// NOTE: [OTA][DIAG] lines are temporary diagnostics for the missing-OTA-output
-// issue. Remove them once the OTA check path has been confirmed.
+// No OTA jobs, approvals, download tokens or per-device state. Restart happens
+// only on the verified-success install path. Failures never reboot and never
+// interrupt relay/config polling.
 // -----------------------------------------------------------------------------
 
 #include <Arduino.h>
@@ -38,12 +42,7 @@
 // Forward declaration: defined in main.cpp
 static const char *wifiStatusName(wl_status_t status);
 
-/**
- * Logs network and heap diagnostics for a given label.
- * Captures Wi-Fi status, RSSI, IP, and heap metrics to help correlate
- * intermittent HTTPS failures with connectivity or memory pressure.
- * Uses only F() macros to avoid dynamic allocation.
- */
+/** Logs network and heap diagnostics for a given label. */
 static void logNetworkDiagnostics(const char *label) {
   Serial.print(F("[NET]["));
   Serial.print(label);
@@ -62,11 +61,7 @@ static void logNetworkDiagnostics(const char *label) {
   Serial.println(F("%"));
 }
 
-/**
- * Logs a heap lifecycle checkpoint for debugging TLS resource cleanup.
- * Captures heap state at specific stages of an HTTPS request to distinguish
- * temporary TLS allocations from persistent heap fragmentation.
- */
+/** Logs a heap lifecycle checkpoint. */
 static void logHeapCheckpoint(const char *label, const char *stage) {
   Serial.print(F("[HEAP]["));
   Serial.print(label);
@@ -81,19 +76,6 @@ static void logHeapCheckpoint(const char *label, const char *stage) {
   Serial.println(F("%"));
 }
 
-struct OtaCheckInfo {
-  bool available = false;
-  long jobId = 0;
-  String version;
-  String sha256;
-  String signatureBase64;
-  String downloadUrl;
-  String downloadToken;
-  String priority;
-  String targetDeviceType;
-  size_t size = 0;
-};
-
 /** Ensures HTTPClient::end() runs on every path after a successful begin(). */
 struct OtaHttpGuard {
   explicit OtaHttpGuard(HTTPClient &client) : http(client) {}
@@ -101,36 +83,60 @@ struct OtaHttpGuard {
   HTTPClient &http;
 };
 
-static bool otaKeyWarningPrinted = false;
-
-/** Set while an OTA download/install is in progress to prevent concurrent operations. */
-static bool otaInProgress = false;
-
-static bool otaUrlStartsWithConfiguredBase(const String &url) {
-  const String base = String(OTA_API_BASE_URL);
-  if (!url.startsWith(base)) return false;
-  if (url.length() == base.length()) return true;
-  const char boundary = url.charAt(base.length());
-  return boundary == '/' || boundary == '?';
-}
-
 #if OTA_USE_HTTPS
-/** Bounded NTP sync; required before BearSSL validates certificate dates. */
+/**
+ * Non-blocking-friendly NTP readiness check for BearSSL cert validation.
+ * Configures SNTP once, then polls current epoch. Never blocks relay polling:
+ * callers pass timeoutMs=0 for a readiness probe (normal loop path).
+ * A timeout/failure is reported but never triggers reboot/reset.
+ */
 static bool otaEnsureTime(unsigned long timeoutMs) {
-  Serial.println(F("[OTA][DIAG] NTP sync attempted"));
-  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+  static bool sntpConfigured = false;
+  time_t now = time(nullptr);
+  if (now > 1600000000) { // 2020-09-13, well after current CA validity
+    return true;
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println(F("[OTA][DIAG] NTP sync skipped: Wi-Fi not connected"));
+    return false;
+  }
+
+  if (!sntpConfigured) {
+    // UTC (offset 0). SNTP uses UDP/123 and DNS for the configured pool names.
+    configTime(0, 0, "pool.ntp.org", "time.nist.gov", "time.google.com");
+    sntpConfigured = true;
+    Serial.print(F("[OTA][DIAG] NTP sync started (UTC, UDP/123). epoch="));
+    Serial.println(static_cast<long>(now));
+  } else {
+    Serial.print(F("[OTA][DIAG] NTP sync pending. epoch="));
+    Serial.println(static_cast<long>(now));
+  }
+
   unsigned long start = millis();
-  while (millis() - start < timeoutMs) {
+  do {
     ESP.wdtFeed();
     yield();
-    time_t now = time(nullptr);
-    if (now > 1600000000) { // 2020-09-13, well after current CA validity
-      Serial.println(F("[OTA][DIAG] Time sync OK"));
+    now = time(nullptr);
+    if (now > 1600000000) {
+      Serial.print(F("[OTA][DIAG] Time sync OK. epoch="));
+      Serial.println(static_cast<long>(now));
       return true;
     }
+    if (timeoutMs == 0 || (millis() - start) >= timeoutMs) {
+      break;
+    }
     delay(250);
+  } while ((millis() - start) < timeoutMs);
+
+  if (timeoutMs == 0) {
+    Serial.println(F("[OTA][DIAG] Time not synced yet; will retry without blocking"));
+  } else {
+    Serial.print(F("[OTA][DIAG] NTP sync timed out after ms="));
+    Serial.print(timeoutMs);
+    Serial.print(F(" epoch="));
+    Serial.println(static_cast<long>(now));
   }
-  Serial.println(F("[OTA][DIAG] NTP sync timed out; HTTPS update check skipped"));
   return false;
 }
 
@@ -143,7 +149,6 @@ static void otaConfigureSecureClient(WiFiClientSecure &client) {
 #else
 static bool otaEnsureTime(unsigned long) {
   // Plain HTTP local-LAN testing does not use TLS certificate validation.
-  Serial.println(F("[OTA][DIAG] Time sync skipped (plain HTTP local build)"));
   return true;
 }
 #endif
@@ -161,341 +166,16 @@ static bool otaBeginHttp(HTTPClient &http, WiFiClient &client, const String &url
 #if OTA_USE_HTTPS
   otaConfigureSecureClient(static_cast<WiFiClientSecure &>(client));
 #endif
-  // Prevent HTTPClient from following redirects on OTA endpoints as well.
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   return http.begin(client, url);
 }
 
 static void otaAbortUpdate() {
   // End() without evenIfRemaining clears any in-progress flash write and the
-  // Updater's internal state. It is safe after an error and does not stage a boot.
+  // Updater's internal state. Safe after an error; does not stage a boot.
   if (Update.isRunning()) {
     Update.end(false);
   }
-}
-
-static bool otaFetchCheck(const String &deviceId, bool useDeviceKey,
-                          const String &deviceKey, const char *bootstrapKey,
-                          OtaCheckInfo &info) {
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println(F("[OTA][DIAG] OTA check skipped: Wi-Fi not connected"));
-    return false;
-  }
-  // Avoid TLS work under severe heap pressure (reduces WDT/reset risk).
-  if (ESP.getMaxFreeBlockSize() < 12000) {
-    Serial.print(F("[OTA][DIAG] OTA check skipped: low max free block="));
-    Serial.println(ESP.getMaxFreeBlockSize());
-    return false;
-  }
-
-#if OTA_USE_HTTPS
-  logHeapCheckpoint("ota-check", "before-client");
-  WiFiClientSecure client;
-  otaConfigureSecureClient(client);
-  logHeapCheckpoint("ota-check", "after-config");
-#else
-  WiFiClient client;
-#endif
-  HTTPClient http;
-  http.setTimeout(OTA_HTTP_TIMEOUT_MS);
-
-  String url = String(OTA_API_BASE_URL) + F("/api/esp/ota/") + deviceId + F("/check");
-  Serial.print(F("[OTA][DIAG] OTA check URL: "));
-  Serial.println(url);
-  logNetworkDiagnostics("ota-check-begin");
-  logHeapCheckpoint("ota-check", "before-begin");
-  if (!otaBeginHttp(http, client, url)) {
-    Serial.println(F("[OTA][DIAG] OTA check failed: HTTPClient begin failed (connection not established)"));
-    logHeapCheckpoint("ota-check", "after-begin-failed");
-    logNetworkDiagnostics("ota-check-begin-failed");
-    return false;
-  }
-  logHeapCheckpoint("ota-check", "after-begin");
-  OtaHttpGuard guard(http);
-  otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
-  Serial.println(F("[OTA][DIAG] OTA check request started (GET sending)"));
-  logNetworkDiagnostics("ota-check-pre-get");
-  logHeapCheckpoint("ota-check", "before-get");
-
-  unsigned long preGetBootMs = millis();
-  Serial.print(F("[OTA][DIAG] Pre-GET: bootMs="));
-  Serial.print(preGetBootMs);
-  Serial.print(F(" RSSI="));
-  Serial.print(WiFi.RSSI());
-  Serial.print(F(" freeHeap="));
-  Serial.print(ESP.getFreeHeap());
-  Serial.print(F(" maxBlock="));
-  Serial.print(ESP.getMaxFreeBlockSize());
-  Serial.print(F(" frag="));
-  Serial.print(ESP.getHeapFragmentation());
-  Serial.println(F("%"));
-
-  Serial.print(F("[OTA][DIAG] Pre-GET heap: free="));
-  Serial.print(ESP.getFreeHeap());
-  Serial.print(F(" maxBlock="));
-  Serial.println(ESP.getMaxFreeBlockSize());
-
-  unsigned long requestStart = millis();
-  int code = http.GET();
-  unsigned long requestDuration = millis() - requestStart;
-
-  Serial.print(F("[OTA][DIAG] Post-GET: code="));
-  Serial.print(code);
-  Serial.print(F(" durationMs="));
-  Serial.println(requestDuration);
-  Serial.print(F(" freeHeap="));
-  Serial.print(ESP.getFreeHeap());
-  Serial.print(F(" maxBlock="));
-  Serial.print(ESP.getMaxFreeBlockSize());
-  Serial.print(F(" frag="));
-  Serial.print(ESP.getHeapFragmentation());
-  Serial.println(F("%"));
-
-  Serial.print(F("[OTA][DIAG] Post-GET heap: free="));
-  Serial.print(ESP.getFreeHeap());
-  Serial.print(F(" maxBlock="));
-  Serial.println(ESP.getMaxFreeBlockSize());
-  Serial.print(F("[OTA][DIAG] OTA check GET duration ms="));
-  Serial.println(requestDuration);
-  logHeapCheckpoint("ota-check", "after-get");
-
-  if (code < 0) {
-    Serial.print(F("[OTA][DIAG] OTA check failed: connection error, HTTPClient code "));
-    Serial.println(code);
-    Serial.print(F("[OTA][DIAG] HTTPClient error: "));
-    Serial.println(HTTPClient::errorToString(code));
-    logNetworkDiagnostics("ota-check-failed");
-#if OTA_USE_HTTPS
-    char tlsError[160] = {0};
-    int tlsCode = client.getLastSSLError(tlsError, sizeof(tlsError));
-    Serial.print(F("[OTA][DIAG] BearSSL error: code="));
-    Serial.print(tlsCode);
-    Serial.print(F(" msg="));
-    Serial.println(tlsError);
-#endif
-    return false;
-  }
-  if (code != 200) {
-    Serial.print(F("[OTA][DIAG] OTA check failed, HTTP "));
-    Serial.println(code);
-    Serial.print(F("[OTA][DIAG] HTTPClient error: "));
-    Serial.println(HTTPClient::errorToString(code));
-    logNetworkDiagnostics("ota-check-non200");
-    return false;
-  }
-  logNetworkDiagnostics("ota-check-success");
-  Serial.println(F("[OTA][DIAG] OTA check HTTP 200 OK"));
-
-  ESP.wdtFeed();
-  yield();
-  String payload = http.getString();
-  ESP.wdtFeed();
-  yield();
-  StaticJsonDocument<2048> doc;
-  DeserializationError err = deserializeJson(doc, payload);
-  if (err) {
-    Serial.print(F("[OTA][DIAG] OTA check rejected: invalid JSON ("));
-    Serial.print(err.c_str());
-    Serial.println(F(")"));
-    return false;
-  }
-  if (!(doc["success"] | false)) {
-    Serial.println(F("[OTA][DIAG] OTA check rejected: success=false"));
-    return false;
-  }
-  JsonObject data = doc["data"];
-  if (data.isNull()) {
-    Serial.println(F("[OTA][DIAG] OTA check rejected: response missing data object"));
-    return false;
-  }
-  if (!(data["updateAvailable"] | false)) {
-    Serial.println(F("[OTA][DIAG] Backend reports no update available (updateAvailable=false)"));
-    return false;
-  }
-  Serial.print(F("[OTA][DIAG] Backend reports update available: true (version="));
-  Serial.print(data["version"].as<String>());
-  Serial.print(F(", jobId="));
-  Serial.print(data["jobId"] | 0);
-  Serial.println(F(")"));
-
-  info.available = true;
-  info.jobId = data["jobId"] | 0;
-  info.version = data["version"].as<String>();
-  info.sha256 = data["sha256"].as<String>();
-  info.signatureBase64 = data["signature"].as<String>();
-  info.size = data["size"] | 0;
-  info.downloadUrl = data["downloadUrl"].as<String>();
-  info.downloadToken = data["downloadToken"].as<String>();
-  info.priority = data["priority"].as<String>();
-  info.targetDeviceType = data["targetDeviceType"].as<String>();
-
-  String missingFields;
-  if (info.jobId <= 0) missingFields += F("jobId ");
-  if (info.version.length() == 0) missingFields += F("version ");
-  if (info.sha256.length() != 64) missingFields += F("sha256 ");
-  if (info.signatureBase64.length() == 0) missingFields += F("signature ");
-  if (info.size == 0) missingFields += F("size ");
-  if (info.downloadUrl.length() == 0) missingFields += F("downloadUrl ");
-  if (info.downloadToken.length() == 0) missingFields += F("downloadToken ");
-  if (missingFields.length() > 0) {
-    Serial.print(F("[OTA][DIAG] Incomplete update metadata; ignoring update (missing/invalid: "));
-    Serial.print(missingFields);
-    Serial.println(F(")"));
-    info.available = false;
-    return false;
-  }
-  if (!otaUrlStartsWithConfiguredBase(info.downloadUrl)) {
-    Serial.println(F("[OTA][DIAG] Update ignored: download URL origin is not trusted"));
-    info.available = false;
-    return false;
-  }
-  return true;
-}
-
-static bool otaReportStatus(const String &deviceId, bool useDeviceKey,
-                            const String &deviceKey, const char *bootstrapKey,
-                            long jobId, const char *status,
-                            const char *installedVersion, const char *failureReason) {
-#if OTA_USE_HTTPS
-  logHeapCheckpoint("ota-status-report", "before-client");
-  WiFiClientSecure client;
-  otaConfigureSecureClient(client);
-  logHeapCheckpoint("ota-status-report", "after-config");
-#else
-  WiFiClient client;
-#endif
-  HTTPClient http;
-  http.setTimeout(OTA_HTTP_TIMEOUT_MS);
-
-  String url = String(OTA_API_BASE_URL) + F("/api/esp/ota/") + deviceId + F("/status");
-  logNetworkDiagnostics("ota-status-report-begin");
-  logHeapCheckpoint("ota-status-report", "before-begin");
-  if (!otaBeginHttp(http, client, url)) return false;
-  logHeapCheckpoint("ota-status-report", "after-begin");
-  OtaHttpGuard guard(http);
-  otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
-  http.addHeader(F("Content-Type"), F("application/json"));
-
-  StaticJsonDocument<256> doc;
-  doc["jobId"] = jobId;
-  doc["status"] = status;
-  if (installedVersion != nullptr && installedVersion[0] != '\0') {
-    doc["installedVersion"] = installedVersion;
-  }
-  if (failureReason != nullptr && failureReason[0] != '\0') {
-    String reason(failureReason);
-    if (reason.length() > 120) reason = reason.substring(0, 120);
-    doc["failureReason"] = reason;
-  }
-  String body;
-  serializeJson(doc, body);
-
-  logNetworkDiagnostics("ota-status-report-pre-post");
-  logHeapCheckpoint("ota-status-report", "before-post");
-  ESP.wdtFeed();
-  yield();
-
-  unsigned long requestStart = millis();
-  int code = http.POST(body);
-  unsigned long requestDuration = millis() - requestStart;
-  ESP.wdtFeed();
-  yield();
-  Serial.print(F("[OTA] Status report (job="));
-  Serial.print(jobId);
-  Serial.print(F(" status="));
-  Serial.print(status);
-  Serial.print(F("): HTTP "));
-  Serial.print(code);
-  Serial.print(F(" duration ms="));
-  Serial.println(requestDuration);
-  logHeapCheckpoint("ota-status-report", "after-post");
-  logNetworkDiagnostics("ota-status-report-complete");
-  return code == 200;
-}
-
-static void otaReportFailure(const String &deviceId, bool useDeviceKey,
-                             const String &deviceKey, const char *bootstrapKey,
-                             long jobId, const char *failureReason) {
-  // The caller must close the download HTTP connection first so the ESP8266
-  // Wi-Fi stack is not left with two sockets/clients. Abort any in-progress
-  // update, then report failure over a fresh connection.
-  otaAbortUpdate();
-  ESP.wdtFeed();
-  yield();
-  otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                  jobId, "FAILED", nullptr, failureReason);
-  ESP.wdtFeed();
-  yield();
-}
-
-/**
- * Reports the currently running firmware version to the backend via
- * POST /api/esp/ota/{deviceId}/version. Idempotent: safe to call repeatedly;
- * the backend stores only the latest reported version.
- * Returns true on HTTP 200, false on transport or server error.
- */
-static bool otaReportVersion(const String &deviceId, bool useDeviceKey,
-                             const String &deviceKey, const char *bootstrapKey,
-                             const char *firmwareVersion) {
-  if (firmwareVersion == nullptr || firmwareVersion[0] == '\0') {
-    Serial.println(F("[OTA] Version report skipped: empty firmware version"));
-    return false;
-  }
-  // Skip TLS version report when heap is too fragmented/low to reduce WDT/reset risk.
-  if (ESP.getMaxFreeBlockSize() < 12000) {
-    Serial.print(F("[OTA] Version report skipped: low max free block="));
-    Serial.println(ESP.getMaxFreeBlockSize());
-    return false;
-  }
-#if OTA_USE_HTTPS
-  logHeapCheckpoint("ota-version-report", "before-client");
-  WiFiClientSecure client;
-  otaConfigureSecureClient(client);
-  logHeapCheckpoint("ota-version-report", "after-config");
-#else
-  WiFiClient client;
-#endif
-  HTTPClient http;
-  http.setTimeout(OTA_HTTP_TIMEOUT_MS);
-
-  String url = String(OTA_API_BASE_URL) + F("/api/esp/ota/") + deviceId + F("/version");
-  logNetworkDiagnostics("ota-version-report-begin");
-  logHeapCheckpoint("ota-version-report", "before-begin");
-  if (!otaBeginHttp(http, client, url)) {
-    Serial.println(F("[OTA] Version report failed: HTTPClient begin failed"));
-    logHeapCheckpoint("ota-version-report", "after-begin-failed");
-    logNetworkDiagnostics("ota-version-report-begin-failed");
-    return false;
-  }
-  logHeapCheckpoint("ota-version-report", "after-begin");
-  OtaHttpGuard guard(http);
-  otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
-  http.addHeader(F("Content-Type"), F("application/json"));
-
-  StaticJsonDocument<128> doc;
-  doc["installedVersion"] = firmwareVersion;
-  String body;
-  serializeJson(doc, body);
-
-  logNetworkDiagnostics("ota-version-report-pre-post");
-  logHeapCheckpoint("ota-version-report", "before-post");
-  ESP.wdtFeed();
-  yield();
-
-  unsigned long requestStart = millis();
-  int code = http.POST(body);
-  unsigned long requestDuration = millis() - requestStart;
-  ESP.wdtFeed();
-  yield();
-  Serial.print(F("[OTA] Version report ("));
-  Serial.print(firmwareVersion);
-  Serial.print(F("): HTTP "));
-  Serial.print(code);
-  Serial.print(F(" duration ms="));
-  Serial.println(requestDuration);
-  logHeapCheckpoint("ota-version-report", "after-post");
-  logNetworkDiagnostics("ota-version-report-complete");
-  return code == 200;
 }
 
 static int otaBase64Decode(const String &input, uint8_t *output, size_t outputSize) {
@@ -532,287 +212,334 @@ static bool otaSha256DigestEquals(const uint8_t digest[32], const String &expect
   return strcasecmp(actual, expectedHex.c_str()) == 0;
 }
 
-static bool otaInstallFirmware(const OtaCheckInfo &info, const String &deviceId,
-                               bool useDeviceKey, const String &deviceKey,
-                               const char *bootstrapKey) {
-  static BearSSL::PublicKey publicKey(OTA_SIGNING_PUBLIC_KEY);
-  if (!publicKey.isRSA()) {
-    otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                    info.jobId, "FAILED", nullptr, "OTA public key is missing or invalid");
-    return false;
-  }
-
-  static BearSSL::HashSHA256 hash;
-  static BearSSL::SigningVerifier verifier(&publicKey);
-  Update.installSignature(&hash, &verifier);
-
-  const uint32_t signatureLength = verifier.length();
-  if (signatureLength == 0 || signatureLength > OTA_SIGNATURE_MAX_BYTES) {
-    otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                    info.jobId, "FAILED", nullptr, "Unsupported OTA signature key");
-    return false;
-  }
-
-  uint8_t signature[OTA_SIGNATURE_MAX_BYTES];
-  int decodedLength = otaBase64Decode(info.signatureBase64, signature, sizeof(signature));
-  if (decodedLength < 0 || static_cast<uint32_t>(decodedLength) != signatureLength) {
-    otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                    info.jobId, "FAILED", nullptr, "Invalid OTA signature encoding");
-    return false;
-  }
-
-  if (info.size > OTA_MAX_FIRMWARE_SIZE) {
-    otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                    info.jobId, "FAILED", nullptr, "Firmware exceeds device size limit");
-    return false;
-  }
-  size_t totalSize = info.size + signatureLength + sizeof(uint32_t);
-  if (totalSize > ESP.getFreeSketchSpace()) {
-    otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                    info.jobId, "FAILED", nullptr, "Not enough flash space for update");
-    return false;
-  }
-
-  // The token is scoped to this job and expires quickly; it is never stored.
-  String downloadUrl = info.downloadUrl;
-  downloadUrl += (downloadUrl.indexOf('?') >= 0 ? "&token=" : "?token=");
-  downloadUrl += info.downloadToken;
-  if (!otaUrlStartsWithConfiguredBase(downloadUrl)) {
-    otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                    info.jobId, "FAILED", nullptr, "Download URL is not trusted");
-    return false;
-  }
-
-  otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                  info.jobId, "DOWNLOADING", nullptr, nullptr);
-
-  bool updateStarted = false;
-  bool updateEndOk = false;
-  String downloadError;
-
-#if OTA_USE_HTTPS
-  logHeapCheckpoint("ota-download", "before-client");
-  WiFiClientSecure client;
-  otaConfigureSecureClient(client);
-  logHeapCheckpoint("ota-download", "after-config");
-#else
-  WiFiClient client;
-#endif
-  HTTPClient http;
-  http.setTimeout(OTA_HTTP_TIMEOUT_MS);
-
-  if (!otaBeginHttp(http, client, downloadUrl)) {
-    downloadError = "Could not start firmware download";
-    logHeapCheckpoint("ota-download", "after-begin-failed");
-    logNetworkDiagnostics("ota-download-begin-failed");
-  } else {
-    logHeapCheckpoint("ota-download", "after-begin");
-    logNetworkDiagnostics("ota-download-begin");
-    otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
-
-    logNetworkDiagnostics("ota-download-pre-get");
-    logHeapCheckpoint("ota-download", "before-get");
-
-    unsigned long requestStart = millis();
-    int code = http.GET();
-    unsigned long requestDuration = millis() - requestStart;
-    Serial.print(F("[OTA] Download GET duration ms="));
-    Serial.println(requestDuration);
-    logHeapCheckpoint("ota-download", "after-get");
-
-    if (code != 200) {
-      downloadError = "Firmware download was rejected";
-      logNetworkDiagnostics("ota-download-non200");
-    } else {
-      long contentLength = http.getSize();
-      if (contentLength > 0 && static_cast<size_t>(contentLength) != info.size) {
-        downloadError = "Firmware size mismatch";
-      } else if (!Update.begin(totalSize, U_FLASH)) {
-        downloadError = "Updater could not start";
-      } else {
-        updateStarted = true;
-        WiFiClient *stream = http.getStreamPtr();
-        uint8_t buffer[OTA_BUFFER_SIZE];
-        br_sha256_context shaContext;
-        br_sha256_init(&shaContext);
-        uint8_t digest[32];
-        size_t written = 0;
-        unsigned long started = millis();
-
-        while (written < info.size) {
-          if (millis() - started > OTA_HTTP_TIMEOUT_MS) {
-            downloadError = "Firmware download timed out";
-            break;
-          }
-          int available = stream->available();
-          if (available <= 0) {
-            // Avoid a tight busy-loop while the TCP/Wi-Fi stack drains.
-            yield();
-            delay(1);
-            continue;
-          }
-          size_t chunk = static_cast<size_t>(available);
-          if (chunk > sizeof(buffer)) chunk = sizeof(buffer);
-          if (chunk > info.size - written) chunk = info.size - written;
-          int read = stream->readBytes(buffer, chunk);
-          if (read <= 0) {
-            yield();
-            delay(1);
-            continue;
-          }
-          if (Update.write(buffer, static_cast<size_t>(read)) != static_cast<size_t>(read)) {
-            downloadError = Update.getErrorString();
-            break;
-          }
-          br_sha256_update(&shaContext, buffer, static_cast<size_t>(read));
-          written += static_cast<size_t>(read);
-          ESP.wdtFeed();
-          yield();
-        }
-
-        if (downloadError.isEmpty() && written == info.size) {
-          br_sha256_out(&shaContext, digest);
-          if (!otaSha256DigestEquals(digest, info.sha256)) {
-            downloadError = "Firmware SHA-256 mismatch";
-          }
-        }
-
-        // Close the download HTTP connection before opening the status connection.
-        http.end();
-        logHeapCheckpoint("ota-download", "after-end");
-        if (!downloadError.isEmpty()) {
-          // No need to keep the update running after a failed download/hash.
-          otaAbortUpdate();
-          otaReportFailure(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                           info.jobId, downloadError.c_str());
-          Serial.print(F("[OTA] "));
-          Serial.println(downloadError);
-          return false;
-        }
-
-        // Now the update is fully written and SHA-256 verified. Close any
-        // remaining client state and report INSTALLING before signature end().
-        yield();
-        otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                        info.jobId, "INSTALLING", nullptr, nullptr);
-
-        uint32_t signatureLengthField = signatureLength;
-        if (Update.write(signature, signatureLength) != signatureLength
-            || Update.write(reinterpret_cast<uint8_t *>(&signatureLengthField), sizeof(signatureLengthField))
-               != sizeof(signatureLengthField)) {
-          updateEndOk = false;
-          downloadError = Update.getErrorString();
-        } else {
-          // Verification reads back flash and verifies the RSA signature.
-          updateEndOk = Update.end();
-          if (!updateEndOk) {
-            downloadError = Update.getErrorString();
-          }
-        }
-      }
-    }
-  }
-
-  if (!updateStarted) {
-    // Update never started; just close the download connection and report failure.
-    http.end();
-    otaReportFailure(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                     info.jobId, downloadError.c_str());
-    return false;
-  }
-
-  if (!downloadError.isEmpty()) {
-    // Ensure any partial update is aborted before reporting failure.
-    otaAbortUpdate();
-    http.end();
-    otaReportFailure(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                     info.jobId, downloadError.c_str());
-    Serial.print(F("[OTA] "));
-    Serial.println(downloadError);
-    return false;
-  }
-
-  if (!updateEndOk) {
-    otaAbortUpdate();
-    http.end();
-    otaReportFailure(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                     info.jobId, downloadError.c_str());
-    Serial.print(F("[OTA] Update verification failed: "));
-    Serial.println(downloadError);
-    return false;
-  }
-
-  // Successful verification/install path. Report success, but NEVER reboot from OTA logic.
-  // Reboot is intentionally disabled by safety policy: OTA failures/operations must not
-  // reset the device or interrupt normal relay operation. A manual reboot or power cycle
-  // can be used to boot the new image when safe.
-  bool reported = otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
-                  info.jobId, "SUCCESS", info.version.c_str(), nullptr);
-  Serial.print(F("[OTA] Installed firmware (pending manual reboot): "));
-  Serial.println(info.version);
-  if (!reported) {
-    Serial.println(F("[OTA] WARNING: install succeeded but SUCCESS report failed; will reconcile on next report"));
-  }
-  return true;
-}
-
 /**
- * Runs one OTA discovery cycle. Returns true only when an update was found
- * and safely installed (the device reboots immediately afterward).
+ * Installs a firmware binary streamed directly from the OTA check response.
+ *
+ * Called only when the backend signaled an update via a binary body.
+ * Verifies: target device type, size, SHA-256 (computed while streaming) and
+ * the RSA signature (via Update.installSignature + Update.end).
+ *
+ * Restarts the device ONLY after Update.end() succeeds. On any failure it
+ * aborts, logs, and returns false without rebooting.
  */
-static bool otaRunOnce(const String &deviceId, bool useDeviceKey,
-                       const String &deviceKey, const char *bootstrapKey,
-                       const char *currentVersion) {
-  Serial.print(F("[OTA][DIAG] otaRunOnce start (currentVersion="));
-  Serial.print(currentVersion);
-  Serial.println(F(")"));
+static bool otaInstallFromStream(HTTPClient &http, const String &deviceId,
+                                 bool useDeviceKey, const String &deviceKey, const char *bootstrapKey,
+                                 const String &version, const String &filename, size_t size,
+                                 const String &sha256, const String &signatureB64,
+                                 const String &targetDeviceType) {
+  (void)deviceId; (void)useDeviceKey; (void)deviceKey; (void)bootstrapKey;
+  (void)filename;
 
-  // Prevent concurrent OTA operations (e.g. config poll overlapping OTA check).
-  if (otaInProgress) {
-    Serial.println(F("[OTA] OTA already in progress; skipping this cycle"));
-    return false;
-  }
-
-  const bool keyPresent = (OTA_SIGNING_PUBLIC_KEY[0] != '\0');
-  Serial.print(F("[OTA][DIAG] Signing public key present: "));
-  Serial.println(keyPresent ? F("yes") : F("no"));
-  if (!keyPresent) {
-    if (!otaKeyWarningPrinted) {
-      Serial.println(F("[OTA] Signing public key not embedded; OTA disabled"));
-      otaKeyWarningPrinted = true;
-    }
-    return false;
-  }
-
-  const bool timeReady = otaEnsureTime(10000UL);
-  Serial.print(F("[OTA][DIAG] Time ready for HTTPS check: "));
-  Serial.println(timeReady ? F("yes") : F("no"));
-  if (!timeReady) return false;
-
-  OtaCheckInfo info;
-  if (!otaFetchCheck(deviceId, useDeviceKey, deviceKey, bootstrapKey, info)) return false;
-  if (!info.available) return false;
-  // The backend already decided whether an update is needed using semantic
-  // version comparison against d_firmware_version. The ESP does not repeat
-  // that comparison here; it trusts the backend's APPROVED-job decision.
-  if (info.targetDeviceType != String(OTA_TARGET_DEVICE_TYPE)) {
-    Serial.print(F("[OTA][DIAG] Update ignored: incompatible target device type (backend='"));
-    Serial.print(info.targetDeviceType);
-    Serial.print(F("', expected='"));
+  // 1. Target device type must be ESP8266.
+  if (!targetDeviceType.equalsIgnoreCase(OTA_TARGET_DEVICE_TYPE)) {
+    Serial.print(F("[OTA] Rejected: incompatible target device type ('"));
+    Serial.print(targetDeviceType);
+    Serial.print(F("', expected '"));
     Serial.print(OTA_TARGET_DEVICE_TYPE);
     Serial.println(F("')"));
     return false;
   }
 
-  Serial.print(F("[OTA][DIAG] Proceeding to install approved update: "));
-  Serial.println(info.version);
-  Serial.print(F("[OTA] Approved update found: "));
-  Serial.println(info.version);
+  // 2. Firmware size validation.
+  if (size == 0 || size > OTA_MAX_FIRMWARE_SIZE) {
+    Serial.print(F("[OTA] Rejected: invalid firmware size="));
+    Serial.println(size);
+    return false;
+  }
 
-  otaInProgress = true;
-  bool result = otaInstallFirmware(info, deviceId, useDeviceKey, deviceKey, bootstrapKey);
-  otaInProgress = false;
-  return result;
+  // 3. RSA signature setup using the embedded public key.
+  BearSSL::PublicKey publicKey(OTA_SIGNING_PUBLIC_KEY);
+  if (!publicKey.isRSA()) {
+    Serial.println(F("[OTA] Rejected: OTA public key missing or invalid"));
+    return false;
+  }
+  BearSSL::HashSHA256 hash;
+  BearSSL::SigningVerifier verifier(&publicKey);
+  Update.installSignature(&hash, &verifier);
+  uint32_t sigLen = verifier.length();
+  if (sigLen == 0 || sigLen > OTA_SIGNATURE_MAX_BYTES) {
+    Serial.print(F("[OTA] Rejected: unsupported signature length="));
+    Serial.println(sigLen);
+    return false;
+  }
+
+  uint8_t signature[OTA_SIGNATURE_MAX_BYTES];
+  int decoded = otaBase64Decode(signatureB64, signature, sizeof(signature));
+  if (decoded < 0 || (uint32_t)decoded != sigLen) {
+    Serial.println(F("[OTA] Rejected: invalid signature encoding"));
+    return false;
+  }
+
+  size_t totalSize = size + sigLen + sizeof(uint32_t);
+  if (totalSize > ESP.getFreeSketchSpace()) {
+    Serial.print(F("[OTA] Rejected: not enough flash space (need="));
+    Serial.print(totalSize);
+    Serial.print(F(" available="));
+    Serial.print(ESP.getFreeSketchSpace());
+    Serial.println(F(")"));
+    return false;
+  }
+
+  Serial.print(F("[OTA] Installing firmware "));
+  Serial.print(version);
+  Serial.print(F(" size="));
+  Serial.println(size);
+
+  // 4. Begin the flash update.
+  if (!Update.begin(totalSize, U_FLASH)) {
+    Serial.println(F("[OTA] Rejected: Updater could not start"));
+    return false;
+  }
+
+  // 5. Stream the firmware into the updater while computing SHA-256.
+  WiFiClient *stream = http.getStreamPtr();
+  br_sha256_context shaCtx;
+  br_sha256_init(&shaCtx);
+  uint8_t buffer[OTA_BUFFER_SIZE];
+  size_t written = 0;
+  unsigned long started = millis();
+
+  while (written < size) {
+    if (millis() - started > OTA_HTTP_TIMEOUT_MS) {
+      Serial.println(F("[OTA] Download timed out"));
+      otaAbortUpdate();
+      return false;
+    }
+    int available = stream->available();
+    if (available <= 0) {
+      // Avoid a tight busy-loop while the TCP/Wi-Fi stack drains.
+      yield();
+      delay(1);
+      continue;
+    }
+    size_t chunk = (size_t)available;
+    if (chunk > sizeof(buffer)) chunk = sizeof(buffer);
+    if (chunk > size - written) chunk = size - written;
+    size_t read = stream->readBytes((char *)buffer, chunk);
+    if (read == 0) {
+      yield();
+      delay(1);
+      continue;
+    }
+    if (Update.write(buffer, read) != read) {
+      Serial.println(F("[OTA] Rejected: flash write failed"));
+      otaAbortUpdate();
+      return false;
+    }
+    br_sha256_update(&shaCtx, buffer, read);
+    written += read;
+    ESP.wdtFeed();
+    yield();
+  }
+
+  // 6. SHA-256 verification against the backend-provided digest.
+  uint8_t digest[32];
+  br_sha256_out(&shaCtx, digest);
+  if (!otaSha256DigestEquals(digest, sha256)) {
+    Serial.println(F("[OTA] Rejected: SHA-256 mismatch"));
+    otaAbortUpdate();
+    return false;
+  }
+
+  // 7. Append signature + length field, then finalize (verifies RSA signature).
+  uint32_t sigLenField = sigLen;
+  if (Update.write(signature, sigLen) != sigLen
+      || Update.write(reinterpret_cast<uint8_t *>(&sigLenField), sizeof(sigLenField))
+             != sizeof(sigLenField)) {
+    Serial.println(F("[OTA] Rejected: signature write failed"));
+    otaAbortUpdate();
+    return false;
+  }
+
+  bool endOk = Update.end();
+  if (!endOk) {
+    Serial.println(F("[OTA] Rejected: signature verification failed"));
+    otaAbortUpdate();
+    return false;
+  }
+
+  // 8. Success: restart only after a verified installation.
+  Serial.print(F("[OTA] Installed firmware "));
+  Serial.println(version);
+  Serial.println(F("[OTA] Restarting to boot new firmware"));
+  ESP.wdtFeed();
+  yield();
+  delay(250); // allow serial/TCP buffers to flush before reboot
+  ESP.restart();
+  delay(100);
+  return true;
+}
+
+/**
+ * Single OTA check endpoint used for both version reporting and update checking.
+ *
+ * POSTs the currently installed firmware version to the backend. The backend
+ * persists d_firmware_version and replies either:
+ *   - JSON (updateAvailable=false) when up to date, or
+ *   - the firmware binary (Content-Type: application/octet-stream) when an
+ *     update is available.
+ *
+ * Returns true when the check completed (update or not). Returns false on
+ * transport/HTTP failure; the caller retries at the next scheduled interval.
+ * Never reboots on failure.
+ */
+static bool otaCheckAndUpdate(const String &deviceId, bool useDeviceKey,
+                              const String &deviceKey, const char *bootstrapKey,
+                              const char *currentVersion) {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println(F("[OTA] Check skipped: Wi-Fi not connected"));
+    return false;
+  }
+  if (ESP.getMaxFreeBlockSize() < 12000) {
+    Serial.print(F("[OTA] Check skipped: low max free block="));
+    Serial.println(ESP.getMaxFreeBlockSize());
+    return false;
+  }
+
+  // Non-blocking NTP readiness; defer if not synced yet (retry next cycle).
+  if (!otaEnsureTime(0)) {
+    Serial.println(F("[OTA] Check deferred: time not synced yet"));
+    return false;
+  }
+
+#if OTA_USE_HTTPS
+  logHeapCheckpoint("ota-check", "before-client");
+  WiFiClientSecure client;
+  otaConfigureSecureClient(client);
+  logHeapCheckpoint("ota-check", "after-config");
+#else
+  WiFiClient client;
+#endif
+  HTTPClient http;
+  http.setTimeout(OTA_HTTP_TIMEOUT_MS);
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+
+  String url = String(OTA_API_BASE_URL) + F("/api/esp/ota/") + deviceId + F("/check");
+  Serial.print(F("[OTA] Check URL: "));
+  Serial.println(url);
+  logNetworkDiagnostics("ota-check-begin");
+  logHeapCheckpoint("ota-check", "before-begin");
+  if (!otaBeginHttp(http, client, url)) {
+    Serial.println(F("[OTA] Check failed: HTTPClient begin failed"));
+    logHeapCheckpoint("ota-check", "after-begin-failed");
+    return false;
+  }
+  logHeapCheckpoint("ota-check", "after-begin");
+
+  const char *headerKeys[] = {
+    "Content-Type",
+    "X-OTA-Update-Available",
+    "X-OTA-Version",
+    "X-OTA-Filename",
+    "X-OTA-Size",
+    "X-OTA-SHA256",
+    "X-OTA-Signature",
+    "X-OTA-Target-Device-Type"
+  };
+  http.collectHeaders(headerKeys, sizeof(headerKeys) / sizeof(headerKeys[0]));
+
+  OtaHttpGuard guard(http);
+  otaAddAuthHeaders(http, useDeviceKey, deviceKey, bootstrapKey);
+  http.addHeader(F("Content-Type"), F("application/json"));
+
+  StaticJsonDocument<128> req;
+  req["installedVersion"] = currentVersion;
+  String body;
+  serializeJson(req, body);
+
+  ESP.wdtFeed();
+  yield();
+  unsigned long requestStart = millis();
+  int code = http.POST(body);
+  unsigned long requestDuration = millis() - requestStart;
+  ESP.wdtFeed();
+  yield();
+
+  Serial.print(F("[OTA] Check: HTTP "));
+  Serial.print(code);
+  Serial.print(F(" duration ms="));
+  Serial.println(requestDuration);
+  logHeapCheckpoint("ota-check", "after-post");
+  logNetworkDiagnostics("ota-check-complete");
+
+  if (code < 0) {
+    Serial.print(F("[OTA] Check failed: connection error, HTTPClient code "));
+    Serial.println(code);
+    Serial.print(F("[OTA] HTTPClient error: "));
+    Serial.println(HTTPClient::errorToString(code));
+#if OTA_USE_HTTPS
+    char tlsError[160] = {0};
+    int tlsCode = client.getLastSSLError(tlsError, sizeof(tlsError));
+    Serial.print(F("[OTA] BearSSL error: code="));
+    Serial.print(tlsCode);
+    Serial.print(F(" msg="));
+    Serial.println(tlsError);
+#endif
+    return false;
+  }
+  if (code != 200) {
+    Serial.print(F("[OTA] Check failed, HTTP "));
+    Serial.println(code);
+    return false;
+  }
+
+  String contentType = http.header("Content-Type");
+  bool isBinary = contentType.indexOf(F("application/octet-stream")) >= 0;
+
+  if (isBinary) {
+    String version = http.header("X-OTA-Version");
+    String filename = http.header("X-OTA-Filename");
+    String sizeStr = http.header("X-OTA-Size");
+    String sha256 = http.header("X-OTA-SHA256");
+    String signature = http.header("X-OTA-Signature");
+    String targetDeviceType = http.header("X-OTA-Target-Device-Type");
+
+    Serial.print(F("[OTA] Update available: "));
+    Serial.println(version);
+    Serial.print(F("[OTA] Filename: "));
+    Serial.println(filename);
+    Serial.print(F("[OTA] Size: "));
+    Serial.println(sizeStr);
+    Serial.print(F("[OTA] SHA-256: "));
+    Serial.println(sha256);
+    Serial.print(F("[OTA] Target: "));
+    Serial.println(targetDeviceType);
+
+    size_t size = 0;
+    if (sizeStr.length() > 0) {
+      size = (size_t)strtoul(sizeStr.c_str(), nullptr, 10);
+    }
+
+    return otaInstallFromStream(http, deviceId, useDeviceKey, deviceKey, bootstrapKey,
+                                version, filename, size, sha256, signature, targetDeviceType);
+  }
+
+  // JSON response: up to date (or an unexpected JSON payload).
+  Serial.println(F("[OTA] Check response: JSON payload"));
+  String payload = http.getString();
+  ESP.wdtFeed();
+  yield();
+  StaticJsonDocument<512> resp;
+  DeserializationError err = deserializeJson(resp, payload);
+  if (err) {
+    Serial.print(F("[OTA] Check rejected: invalid JSON ("));
+    Serial.print(err.c_str());
+    Serial.println(F(")"));
+    return false;
+  }
+  bool updateAvailable = resp["updateAvailable"] | false;
+  String cur = resp["currentVersion"] | "";
+  String latest = resp["latestVersion"] | "";
+  Serial.print(F("[OTA] Update available: "));
+  Serial.println(updateAvailable ? F("yes") : F("no"));
+  Serial.print(F("[OTA] Current version: "));
+  Serial.println(cur);
+  Serial.print(F("[OTA] Latest version: "));
+  Serial.println(latest);
+  if (updateAvailable) {
+    Serial.println(F("[OTA] Warning: JSON reported update available but no binary body; ignoring"));
+  }
+  return true;
 }
 
 #endif // OTA_UPDATE_H

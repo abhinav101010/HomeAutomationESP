@@ -91,11 +91,6 @@ static uint8_t reconnectFailures = 0;
 static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
 static bool deviceKeyRejected = false;
 static unsigned long lastOtaCheckMs = 0;
-/** Version reporting state: report FIRMWARE_VERSION to backend after boot and auth init. */
-static bool otaVersionReported = false;
-static unsigned long lastVersionReportAttemptMs = 0;
-static unsigned long versionReportRetryMs = 30000; // start conservative; back off on failure
-static const unsigned long VERSION_REPORT_RETRY_MAX_MS = 300000; // 5 min cap
 #if OTA_DIAG_MODE
 static bool otaDiagTriggerPending = false;
 #endif
@@ -828,35 +823,11 @@ void loop() {
     logHeapCheckpoint("loop", "after-poll-configuration");
   }
 
-  // After device identity/credentials are initialized, report the running
-  // firmware version to the backend. This reconciles d_firmware_version after
-  // a reboot where the previous SUCCESS report may have been lost.
-  // Non-blocking scheduling: bounded retry interval with backoff, skipped when
-  // OTA is busy, and never allowed to monopolize the loop.
-  if (!otaVersionReported && !otaInProgress && savedDeviceKey.length() > 0
-      && (lastVersionReportAttemptMs == 0 || (now - lastVersionReportAttemptMs >= versionReportRetryMs))) {
-    lastVersionReportAttemptMs = now;
-    bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
-    ESP.wdtFeed();
-    yield();
-    bool reported = otaReportVersion(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
-    ESP.wdtFeed();
-    yield();
-    if (reported) {
-      otaVersionReported = true;
-      Serial.println(F("[OTA] Firmware version reported to backend"));
-    } else {
-      // Back off to avoid repeated TLS heap pressure / WDT risk from rapid retries.
-      if (versionReportRetryMs < VERSION_REPORT_RETRY_MAX_MS) {
-        unsigned long next = versionReportRetryMs * 2;
-        versionReportRetryMs = (next > VERSION_REPORT_RETRY_MAX_MS) ? VERSION_REPORT_RETRY_MAX_MS : next;
-      }
-      Serial.print(F("[OTA] Firmware version report failed; next retry in ms="));
-      Serial.println(versionReportRetryMs);
-    }
-    logHeapCheckpoint("loop", "after-version-report-attempt");
-  }
-
+  // Automatic OTA check, which also doubles as boot-time version reporting.
+  // The same endpoint reports the installed firmware version and, when an update
+  // is available, downloads/installs it. Runs once shortly after boot and then
+  // every OTA_CHECK_INTERVAL_MS. Independent of relay/config polling. Never
+  // reboots on failure; retries at the next scheduled interval.
 #if OTA_DIAG_MODE
   // Diagnostic mode: automatic periodic OTA checks are disabled.
   // A one-time OTA check is triggered by sending 'o' or 'O' over Serial.
@@ -870,20 +841,27 @@ void loop() {
   if (otaDiagTriggerPending) {
     otaDiagTriggerPending = false;
     bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
-    otaRunOnce(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
+    otaCheckAndUpdate(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
     logHeapCheckpoint("loop", "after-ota-diag-check");
   }
 #else
-  // Normal automatic OTA scheduling (every OTA_CHECK_INTERVAL_MS).
-  if (now - lastOtaCheckMs >= OTA_CHECK_INTERVAL_MS) {
-    const unsigned long otaElapsed = now - lastOtaCheckMs;
-    lastOtaCheckMs = now;
-    Serial.print(F("[OTA][DIAG] 60s OTA scheduler trigger (elapsedMs="));
-    Serial.print(otaElapsed);
-    Serial.println(F(")"));
-    bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
-    otaRunOnce(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
-    logHeapCheckpoint("loop", "after-ota-run-once");
+  {
+    static bool otaBootCheckDone = false;
+    bool bootCheckDue = !otaBootCheckDone && savedDeviceKey.length() > 0;
+    bool periodicDue = (now - lastOtaCheckMs >= OTA_CHECK_INTERVAL_MS);
+    if (bootCheckDue || periodicDue) {
+      const unsigned long otaElapsed = now - lastOtaCheckMs;
+      lastOtaCheckMs = now;
+      otaBootCheckDone = true;
+      Serial.print(F("[OTA][DIAG] OTA scheduler trigger (bootCheck="));
+      Serial.print(bootCheckDue ? F("yes") : F("no"));
+      Serial.print(F(" elapsedMs="));
+      Serial.print(otaElapsed);
+      Serial.println(F(")"));
+      bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
+      otaCheckAndUpdate(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
+      logHeapCheckpoint("loop", bootCheckDue ? "after-ota-boot-check" : "after-ota-periodic-check");
+    }
   }
 #endif
 

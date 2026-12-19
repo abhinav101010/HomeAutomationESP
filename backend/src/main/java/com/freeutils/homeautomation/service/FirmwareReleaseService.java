@@ -1,17 +1,13 @@
 package com.freeutils.homeautomation.service;
 
 import com.freeutils.homeautomation.dto.FirmwareReleaseDtos;
-import com.freeutils.homeautomation.entity.Device;
 import com.freeutils.homeautomation.entity.FirmwareRelease;
-import com.freeutils.homeautomation.entity.OtaUpdateJob;
 import com.freeutils.homeautomation.exception.BadRequestException;
 import com.freeutils.homeautomation.exception.ConflictException;
 import com.freeutils.homeautomation.exception.ResourceNotFoundException;
 import com.freeutils.homeautomation.ota.AdminGuard;
 import com.freeutils.homeautomation.ota.FirmwareSigner;
-import com.freeutils.homeautomation.repository.DeviceRepository;
 import com.freeutils.homeautomation.repository.FirmwareReleaseRepository;
-import com.freeutils.homeautomation.repository.OtaUpdateJobRepository;
 import com.freeutils.homeautomation.util.SemanticVersion;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -24,8 +20,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
-import java.time.Instant;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.stream.Collectors;
@@ -37,30 +31,20 @@ public class FirmwareReleaseService {
     private static final String DEFAULT_TARGET_TYPE = "ESP8266";
 
     private final FirmwareReleaseRepository releaseRepository;
-    private final OtaUpdateJobRepository jobRepository;
-    private final DeviceRepository deviceRepository;
     private final AdminGuard adminGuard;
     private final FirmwareSigner signer;
     private final Path storageDirectory;
-    private final String downloadBaseUrl;
     private final String targetDeviceType;
 
     public FirmwareReleaseService(FirmwareReleaseRepository releaseRepository,
-                                  OtaUpdateJobRepository jobRepository,
-                                  DeviceRepository deviceRepository,
                                   AdminGuard adminGuard,
                                   FirmwareSigner signer,
                                   @Value("${app.ota.storage-dir:/var/lib/homeautomation/firmware}") String storageDir,
-                                  @Value("${app.ota.download-base-url:https://homeautomationesp.freeutils.store}") String downloadBaseUrl,
-                                  @Value("${app.ota.target-device-type:ESP8266}") String targetDeviceType,
-                                  @Value("${app.ota.allow-http:false}") boolean allowHttp) {
+                                  @Value("${app.ota.target-device-type:ESP8266}") String targetDeviceType) {
         this.releaseRepository = releaseRepository;
-        this.jobRepository = jobRepository;
-        this.deviceRepository = deviceRepository;
         this.adminGuard = adminGuard;
         this.signer = signer;
         this.storageDirectory = Paths.get(storageDir);
-        this.downloadBaseUrl = validateDownloadBaseUrl(downloadBaseUrl, allowHttp);
         this.targetDeviceType = targetDeviceType;
     }
 
@@ -144,55 +128,7 @@ public class FirmwareReleaseService {
         FirmwareRelease release = getReleaseEntity(id);
         release.setActive(active);
         releaseRepository.save(release);
-        if (!active) {
-            cancelPendingJobs(release.getId());
-            return;
-        }
-
-        // Only one release is published at a time. Superseded jobs must not be
-        // discoverable by devices after a newer release goes live.
-        for (FirmwareRelease other : releaseRepository.findByActiveTrue()) {
-            if (other.getId().equals(release.getId())) continue;
-            other.setActive(false);
-            releaseRepository.save(other);
-            cancelPendingJobs(other.getId());
-        }
-        createJobsForAllDevices(release);
-    }
-
-    private void cancelPendingJobs(Long releaseId) {
-        List<OtaUpdateJob> pending = jobRepository.findByFirmwareReleaseIdAndStatusIn(releaseId,
-                EnumSet.of(OtaUpdateJob.Status.AVAILABLE, OtaUpdateJob.Status.APPROVED,
-                        OtaUpdateJob.Status.DOWNLOADING, OtaUpdateJob.Status.INSTALLING));
-        for (OtaUpdateJob job : pending) {
-            job.setStatus(OtaUpdateJob.Status.CANCELLED);
-            job.setCompletedAt(Instant.now());
-            job.setDownloadTokenHash(null);
-            job.setDownloadTokenExpiresAt(null);
-            jobRepository.save(job);
-        }
-    }
-
-    private void createJobsForAllDevices(FirmwareRelease release) {
-        List<Device> devices = deviceRepository.findAll();
-        for (Device device : devices) {
-            boolean alreadyQueued = jobRepository
-                    .findTopByDeviceIdAndFirmwareReleaseIdOrderByRequestedAtDesc(device.getId(), release.getId())
-                    .isPresent();
-            if (alreadyQueued) continue;
-            boolean activeJobExists = jobRepository
-                    .findTopByDeviceIdAndStatusInOrderByRequestedAtDesc(device.getId(),
-                            EnumSet.of(OtaUpdateJob.Status.AVAILABLE, OtaUpdateJob.Status.APPROVED,
-                                    OtaUpdateJob.Status.DOWNLOADING, OtaUpdateJob.Status.INSTALLING))
-                    .isPresent();
-            if (activeJobExists) continue;
-            OtaUpdateJob job = new OtaUpdateJob();
-            job.setDeviceId(device.getId());
-            job.setFirmwareReleaseId(release.getId());
-            job.setStatus(OtaUpdateJob.Status.AVAILABLE);
-            job.setRequestedAt(Instant.now());
-            jobRepository.save(job);
-        }
+        // No OTA jobs/approvals. Active published releases are selected automatically by device checks.
     }
 
     private FirmwareRelease getReleaseEntity(Long id) {

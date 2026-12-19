@@ -2,10 +2,8 @@ package com.freeutils.homeautomation.controller;
 
 import com.freeutils.homeautomation.dto.ApiResponse;
 import com.freeutils.homeautomation.dto.OtaDtos;
-import com.freeutils.homeautomation.entity.FirmwareRelease;
 import com.freeutils.homeautomation.service.OtaUpdateService;
 import jakarta.validation.Valid;
-import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -13,7 +11,16 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
-/** OTA endpoints for ESP8266 devices, authenticated by ESP header keys. */
+/**
+ * ESP OTA endpoint (permanent device-key authenticated).
+ *
+ * A single endpoint handles both version reporting and update checking:
+ *   POST /api/esp/ota/{deviceId}/check  body: {"installedVersion": "..."}
+ *
+ * Response A (up to date): JSON with updateAvailable=false.
+ * Response B (update available): the firmware BIN as the HTTP body with
+ * X-OTA-* verification headers and Content-Type: application/octet-stream.
+ */
 @RestController
 @RequestMapping("/api/esp/ota")
 public class EspOtaController {
@@ -24,38 +31,38 @@ public class EspOtaController {
         this.otaUpdateService = otaUpdateService;
     }
 
-    @GetMapping("/{deviceId}/check")
-    @PreAuthorize("hasAnyAuthority('ROLE_ESP_BOOTSTRAP','ROLE_ESP_DEVICE')")
-    public ResponseEntity<ApiResponse<OtaDtos.EspOtaCheckResponse>> check(@PathVariable String deviceId) {
-        return ResponseEntity.ok(ApiResponse.ok("OTA check complete", otaUpdateService.espCheck(deviceId)));
-    }
+    @PostMapping("/{deviceId}/check")
+    @PreAuthorize("hasAuthority('ROLE_ESP_DEVICE')")
+    public ResponseEntity<?> check(@PathVariable String deviceId,
+                                   @Valid @RequestBody OtaDtos.EspOtaCheckRequest request) {
+        OtaUpdateService.OtaCheckResult result = otaUpdateService.checkForUpdate(
+                deviceId, request.getInstalledVersion());
 
-    @PostMapping("/{deviceId}/status")
-    @PreAuthorize("hasAnyAuthority('ROLE_ESP_BOOTSTRAP','ROLE_ESP_DEVICE')")
-    public ResponseEntity<ApiResponse<Void>> report(@PathVariable String deviceId,
-                                                    @Valid @RequestBody OtaDtos.EspOtaStatusReport report) {
-        otaUpdateService.espReport(deviceId, report);
-        return ResponseEntity.ok(ApiResponse.ok("OTA status reported", null));
-    }
+        if (!result.updateAvailable()) {
+            OtaDtos.EspOtaCheckResponse body = new OtaDtos.EspOtaCheckResponse(
+                    false, result.currentVersion(), result.latestVersion());
+            return ResponseEntity.ok(ApiResponse.ok("Device is up to date", body));
+        }
 
-    @PostMapping("/{deviceId}/version")
-    @PreAuthorize("hasAnyAuthority('ROLE_ESP_BOOTSTRAP','ROLE_ESP_DEVICE')")
-    public ResponseEntity<ApiResponse<OtaDtos.EspVersionReportResponse>> reportVersion(@PathVariable String deviceId,
-                                                           @RequestBody OtaDtos.EspVersionReport report) {
-        OtaDtos.EspVersionReportResponse response = otaUpdateService.reportVersion(deviceId, report.getInstalledVersion());
-        return ResponseEntity.ok(ApiResponse.ok("Firmware version reported", response));
-    }
+        OtaUpdateService.BinaryRelease release = result.release();
+        Resource resource = new org.springframework.core.io.FileSystemResource(release.path());
+        if (!resource.exists() || !resource.isReadable()) {
+            return ResponseEntity.status(503)
+                    .body(ApiResponse.error("Firmware binary is not available on the server"));
+        }
 
-    @GetMapping("/{deviceId}/download/{jobId}")
-    @PreAuthorize("hasAnyAuthority('ROLE_ESP_BOOTSTRAP','ROLE_ESP_DEVICE')")
-    public ResponseEntity<Resource> download(@PathVariable String deviceId, @PathVariable Long jobId,
-                                             @RequestParam("token") String token) {
-        FirmwareRelease release = otaUpdateService.authorizeDownload(deviceId, jobId, token);
-        Resource resource = new FileSystemResource(release.getFirmwarePath());
         return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"" + release.filename() + "\"")
+                .header("X-OTA-Update-Available", "true")
+                .header("X-OTA-Version", release.version())
+                .header("X-OTA-Filename", release.filename())
+                .header("X-OTA-Size", String.valueOf(release.size()))
+                .header("X-OTA-SHA256", release.sha256())
+                .header("X-OTA-Signature", release.signature())
+                .header("X-OTA-Target-Device-Type", release.targetDeviceType())
+                .contentLength(release.size())
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + release.getFirmwareFilename() + "\"")
-                .contentLength(release.getFirmwareSize())
                 .body(resource);
     }
 }

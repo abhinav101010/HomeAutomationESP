@@ -53,9 +53,11 @@ static const size_t OTA_BUFFER_SIZE = 1024;
 // Controlled OTA diagnostic mode. When enabled (1), automatic periodic OTA
 // checks are disabled so that OTA GET can be triggered manually via Serial
 // ('o' character). Wi-Fi connection, configuration polling, and relay
-// behavior remain unchanged. Disabled by default.
+// behavior remain unchanged. Production default is disabled (0) so automatic
+// OTA checks run on the normal scheduler. Diagnostic mode can still be enabled
+// explicitly with -DOTA_DIAG_MODE=1 (or an override before this header).
 #ifndef OTA_DIAG_MODE
-#define OTA_DIAG_MODE 1
+#define OTA_DIAG_MODE 0
 #endif
 
 // Publisher public key (SPKI PEM, RSA-2048+). Embed the public half of the
