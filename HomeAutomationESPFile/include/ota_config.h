@@ -38,8 +38,10 @@ static const char *OTA_TARGET_DEVICE_TYPE = "ESP8266";
 // OTA headers (HTTPS only):
 static const char *OTA_HEADER_BOOTSTRAP_KEY = "X-ESP-Bootstrap-Key";
 static const char *OTA_HEADER_DEVICE_KEY = "X-ESP-Device-Key";
-// Normal communication header (HTTP only, dedicated key separate from OTA):
-static const char *HEADER_HTTP_DEVICE_KEY = "X-ESP-HTTP-Device-Key";
+// Normal communication uses the existing permanent device key over HTTP.
+// This is intentionally the same credential name as OTA device-key auth;
+// security tradeoff: key is exposed on LAN HTTP traffic, but no separate
+// provisioning system is required. Never log or URL-encode the key value.
 
 // Timing and limits.
 static const unsigned long OTA_CHECK_INTERVAL_MS = 60000UL;

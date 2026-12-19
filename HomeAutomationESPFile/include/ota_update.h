@@ -121,6 +121,8 @@ static bool otaEnsureTime(unsigned long timeoutMs) {
   configTime(0, 0, "pool.ntp.org", "time.nist.gov");
   unsigned long start = millis();
   while (millis() - start < timeoutMs) {
+    ESP.wdtFeed();
+    yield();
     time_t now = time(nullptr);
     if (now > 1600000000) { // 2020-09-13, well after current CA validity
       Serial.println(F("[OTA][DIAG] Time sync OK"));
@@ -159,6 +161,8 @@ static bool otaBeginHttp(HTTPClient &http, WiFiClient &client, const String &url
 #if OTA_USE_HTTPS
   otaConfigureSecureClient(static_cast<WiFiClientSecure &>(client));
 #endif
+  // Prevent HTTPClient from following redirects on OTA endpoints as well.
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   return http.begin(client, url);
 }
 
@@ -175,6 +179,12 @@ static bool otaFetchCheck(const String &deviceId, bool useDeviceKey,
                           OtaCheckInfo &info) {
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println(F("[OTA][DIAG] OTA check skipped: Wi-Fi not connected"));
+    return false;
+  }
+  // Avoid TLS work under severe heap pressure (reduces WDT/reset risk).
+  if (ESP.getMaxFreeBlockSize() < 12000) {
+    Serial.print(F("[OTA][DIAG] OTA check skipped: low max free block="));
+    Serial.println(ESP.getMaxFreeBlockSize());
     return false;
   }
 
@@ -276,7 +286,11 @@ static bool otaFetchCheck(const String &deviceId, bool useDeviceKey,
   logNetworkDiagnostics("ota-check-success");
   Serial.println(F("[OTA][DIAG] OTA check HTTP 200 OK"));
 
+  ESP.wdtFeed();
+  yield();
   String payload = http.getString();
+  ESP.wdtFeed();
+  yield();
   StaticJsonDocument<2048> doc;
   DeserializationError err = deserializeJson(doc, payload);
   if (err) {
@@ -378,10 +392,14 @@ static bool otaReportStatus(const String &deviceId, bool useDeviceKey,
 
   logNetworkDiagnostics("ota-status-report-pre-post");
   logHeapCheckpoint("ota-status-report", "before-post");
+  ESP.wdtFeed();
+  yield();
 
   unsigned long requestStart = millis();
   int code = http.POST(body);
   unsigned long requestDuration = millis() - requestStart;
+  ESP.wdtFeed();
+  yield();
   Serial.print(F("[OTA] Status report (job="));
   Serial.print(jobId);
   Serial.print(F(" status="));
@@ -403,8 +421,11 @@ static void otaReportFailure(const String &deviceId, bool useDeviceKey,
   // update, then report failure over a fresh connection.
   otaAbortUpdate();
   ESP.wdtFeed();
+  yield();
   otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
                   jobId, "FAILED", nullptr, failureReason);
+  ESP.wdtFeed();
+  yield();
 }
 
 /**
@@ -418,6 +439,12 @@ static bool otaReportVersion(const String &deviceId, bool useDeviceKey,
                              const char *firmwareVersion) {
   if (firmwareVersion == nullptr || firmwareVersion[0] == '\0') {
     Serial.println(F("[OTA] Version report skipped: empty firmware version"));
+    return false;
+  }
+  // Skip TLS version report when heap is too fragmented/low to reduce WDT/reset risk.
+  if (ESP.getMaxFreeBlockSize() < 12000) {
+    Serial.print(F("[OTA] Version report skipped: low max free block="));
+    Serial.println(ESP.getMaxFreeBlockSize());
     return false;
   }
 #if OTA_USE_HTTPS
@@ -452,10 +479,14 @@ static bool otaReportVersion(const String &deviceId, bool useDeviceKey,
 
   logNetworkDiagnostics("ota-version-report-pre-post");
   logHeapCheckpoint("ota-version-report", "before-post");
+  ESP.wdtFeed();
+  yield();
 
   unsigned long requestStart = millis();
   int code = http.POST(body);
   unsigned long requestDuration = millis() - requestStart;
+  ESP.wdtFeed();
+  yield();
   Serial.print(F("[OTA] Version report ("));
   Serial.print(firmwareVersion);
   Serial.print(F("): HTTP "));
@@ -711,12 +742,17 @@ static bool otaInstallFirmware(const OtaCheckInfo &info, const String &deviceId,
     return false;
   }
 
-  otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
+  // Successful verification/install path. Report success, but NEVER reboot from OTA logic.
+  // Reboot is intentionally disabled by safety policy: OTA failures/operations must not
+  // reset the device or interrupt normal relay operation. A manual reboot or power cycle
+  // can be used to boot the new image when safe.
+  bool reported = otaReportStatus(deviceId, useDeviceKey, deviceKey, bootstrapKey,
                   info.jobId, "SUCCESS", info.version.c_str(), nullptr);
-  Serial.print(F("[OTA] Installed firmware "));
+  Serial.print(F("[OTA] Installed firmware (pending manual reboot): "));
   Serial.println(info.version);
-  delay(100);
-  ESP.restart();
+  if (!reported) {
+    Serial.println(F("[OTA] WARNING: install succeeded but SUCCESS report failed; will reconcile on next report"));
+  }
   return true;
 }
 
