@@ -336,6 +336,43 @@ class OtaUpdateServiceTest {
         assertEquals(OtaUpdateJob.Status.SUCCESS, job.getStatus());
         assertNotNull(job.getCompletedAt());
         assertNull(job.getDownloadTokenHash());
+        verify(deviceRepository).save(device);
+        verify(jobRepository).save(job);
+    }
+
+    @Test
+    void reportVersionIsIdempotentWhenVersionUnchangedAndNoPendingJobMatches() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion("1.2.0");
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findByDeviceIdAndStatusIn(eq(10L),
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(List.of());
+
+        service.reportVersion(device.getUniqueId(), "1.2.0");
+
+        assertEquals("1.2.0", device.getFirmwareVersion());
+        verify(deviceRepository, never()).save(any());
+        verify(jobRepository, never()).save(any());
+    }
+
+    @Test
+    void reportVersionUpdatesDatabaseWhenDeviceReportsNewerInstalledVersion() {
+        authenticateEspDevice();
+        Device device = device(10L, 42L);
+        device.setFirmwareVersion("1.0.0");
+        when(deviceRepository.findByUniqueId(device.getUniqueId())).thenReturn(Optional.of(device));
+        when(passwordEncoder.matches("raw-device-key", "device-key-hash")).thenReturn(true);
+        when(jobRepository.findByDeviceIdAndStatusIn(eq(10L),
+                org.mockito.ArgumentMatchers.<java.util.Collection<OtaUpdateJob.Status>>any()))
+                .thenReturn(List.of());
+
+        service.reportVersion(device.getUniqueId(), "1.0.1");
+
+        assertEquals("1.0.1", device.getFirmwareVersion());
+        verify(deviceRepository).save(device);
     }
 
     @Test

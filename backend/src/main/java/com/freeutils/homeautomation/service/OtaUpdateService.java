@@ -229,13 +229,17 @@ public class OtaUpdateService {
         Device device = requireEspDevice(deviceId);
         if (version == null || !SemanticVersion.isValid(version.trim())) return;
         String v = version.trim();
-        device.setFirmwareVersion(v);
-        deviceRepository.save(device);
+        boolean versionChanged = !v.equals(device.getFirmwareVersion());
+        if (versionChanged) {
+            device.setFirmwareVersion(v);
+            deviceRepository.save(device);
+        }
         // Reconcile any pending jobs whose target release matches the reported version.
         // This recovers from a missed SUCCESS report after reboot.
         List<OtaUpdateJob> pending = jobRepository.findByDeviceIdAndStatusIn(device.getId(),
                 EnumSet.of(OtaUpdateJob.Status.AVAILABLE, OtaUpdateJob.Status.APPROVED,
                         OtaUpdateJob.Status.DOWNLOADING, OtaUpdateJob.Status.INSTALLING));
+        boolean reconciled = false;
         for (OtaUpdateJob job : pending) {
             FirmwareRelease release = releaseRepository.findById(job.getFirmwareReleaseId()).orElse(null);
             if (release != null && release.getVersion().equals(v)) {
@@ -244,7 +248,12 @@ public class OtaUpdateService {
                 job.setDownloadTokenHash(null);
                 job.setDownloadTokenExpiresAt(null);
                 jobRepository.save(job);
+                reconciled = true;
             }
+        }
+        // If unchanged and nothing was reconciled, this is an idempotent no-op (no DB write).
+        if (!versionChanged && !reconciled) {
+            log.debug("Version report for device {} is unchanged ({}); no-op", deviceId, v);
         }
     }
 
