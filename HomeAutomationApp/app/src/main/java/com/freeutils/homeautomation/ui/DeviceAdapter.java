@@ -63,14 +63,12 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
     class DeviceViewHolder extends RecyclerView.ViewHolder {
         final TextView name;
         final TextView deviceId;
-        final TextView firmwareVersion;
         final SwitchMaterial[] switches = new SwitchMaterial[4];
 
         DeviceViewHolder(@NonNull View itemView) {
             super(itemView);
             name = itemView.findViewById(R.id.textDeviceName);
             deviceId = itemView.findViewById(R.id.textDeviceId);
-            firmwareVersion = itemView.findViewById(R.id.textFirmwareVersion);
             switches[0] = itemView.findViewById(R.id.switch1);
             switches[1] = itemView.findViewById(R.id.switch2);
             switches[2] = itemView.findViewById(R.id.switch3);
@@ -80,10 +78,6 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
         void bind(Device device) {
             name.setText(device.getName());
             deviceId.setText("ID: " + device.getUniqueId());
-            String installed = device.getFirmwareVersion();
-            firmwareVersion.setText(installed == null || installed.trim().isEmpty()
-                    ? itemView.getContext().getString(R.string.firmware_unknown)
-                    : itemView.getContext().getString(R.string.firmware_version, installed));
 
             for (int i = 0; i < switches.length; i++) {
                 final int index = i;

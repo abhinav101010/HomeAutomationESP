@@ -9,7 +9,6 @@ public class Device implements Serializable {
     private String ssid;
     private String wifiPassword;
     private String status;
-    private String firmwareVersion;
 
     public Device() {
         this.status = "0000";
@@ -30,9 +29,7 @@ public class Device implements Serializable {
     public String getWifiPassword() { return wifiPassword; }
     public String getStatus() { return status == null ? "0000" : status; }
 
-    public String getFirmwareVersion() { return firmwareVersion; }
 
-    public void setFirmwareVersion(String firmwareVersion) { this.firmwareVersion = firmwareVersion; }
 
     public void setStatus(String status) {
         this.status = normalizeStatus(status);

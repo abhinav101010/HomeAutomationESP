@@ -71,8 +71,7 @@ public class EspDeviceService {
                 device.getWifiPassword(),
                 device.getStatus(),
                 rawKeyToReturn,
-                bootstrap ? generateHttpDeviceKey(device) : null,
-                device.getFirmwareVersion()
+                bootstrap ? generateHttpDeviceKey(device) : null
         );
         return ResponseEntity.ok(ApiResponse.ok("Configuration fetched successfully", payload));
     }

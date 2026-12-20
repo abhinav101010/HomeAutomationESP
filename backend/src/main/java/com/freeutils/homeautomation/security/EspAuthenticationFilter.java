@@ -29,7 +29,6 @@ import java.util.Collections;
  * control which authorities can access which endpoints.
  *
  * Type 3 (ROLE_ESP_HTTP_DEVICE) is only authorized for GET /api/esp/config/{deviceId}.
- * OTA endpoints explicitly exclude it via @PreAuthorize.
  */
 @Component
 public class EspAuthenticationFilter extends OncePerRequestFilter {

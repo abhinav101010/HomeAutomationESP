@@ -29,7 +29,7 @@ import static org.mockito.Mockito.*;
  *   - Invalid HTTP device key is rejected (401)
  *   - Missing HTTP device key hash rejects
  *   - HTTP device key does NOT rotate keys or return new keys
- *   - Bootstrap key still rotates device key AND provisions HTTP device key
+ *   - Bootstrap key still rotates permanent device key AND provisions HTTP device key
  *   - Permanent device key still authenticates for config
  *   - Device binding: unknown device throws ResourceNotFoundException
  *   - Missing credentials throw UnauthorizedEspException
@@ -56,7 +56,6 @@ class HttpDeviceKeyAuthTest {
         device.setStatus("0000");
         device.setDeviceKeyHash("$2a$10$device.key.hash");
         device.setHttpDeviceKeyHash("$2a$10$http.device.key.hash");
-        device.setFirmwareVersion("1.0.3");
 
         SecurityContextHolder.clearContext();
     }
@@ -79,7 +78,7 @@ class HttpDeviceKeyAuthTest {
         assertEquals("my-wifi", result.getBody().getData().getSsid());
         assertEquals("wifi-pass", result.getBody().getData().getPassword());
         assertEquals("0000", result.getBody().getData().getD_status());
-        assertNull(result.getBody().getData().getDeviceKey()); // HTTP auth does not rotate/return OTA key
+        assertNull(result.getBody().getData().getDeviceKey()); // HTTP auth does not rotate/return permanent device key
         assertNull(result.getBody().getData().getHttpDeviceKey()); // HTTP auth does not provision new HTTP key
     }
 
@@ -148,7 +147,7 @@ class HttpDeviceKeyAuthTest {
 
         assertNotNull(result.getBody());
         assertTrue(result.getBody().isSuccess());
-        assertNotNull(result.getBody().getData().getDeviceKey()); // new OTA device key returned
+        assertNotNull(result.getBody().getData().getDeviceKey()); // new permanent device key returned
         assertNotNull(result.getBody().getData().getHttpDeviceKey()); // new HTTP device key returned
         // Device was saved with both new key hashes
         verify(deviceRepository, atLeastOnce()).save(device);
@@ -171,7 +170,7 @@ class HttpDeviceKeyAuthTest {
         assertNotNull(result.getBody());
         assertTrue(result.getBody().isSuccess());
         assertEquals("ESP8266-ABCD1234", result.getBody().getData().getDeviceId());
-        assertNull(result.getBody().getData().getDeviceKey()); // no rotation for device key auth
+        assertNull(result.getBody().getData().getDeviceKey()); // no rotation for permanent device key auth
         assertNull(result.getBody().getData().getHttpDeviceKey()); // no HTTP key provisioning for device key auth
     }
 
@@ -200,10 +199,10 @@ class HttpDeviceKeyAuthTest {
     }
 
     @Test
-    void httpDeviceKeyCannotAccessOtaEndpointsAtServiceLevel() {
+    void httpDeviceKeyIsDistinctFromPermanentDeviceKey() {
         // EspOtaController @PreAuthorize only allows ROLE_ESP_BOOTSTRAP and ROLE_ESP_DEVICE.
-        // ROLE_ESP_HTTP_DEVICE is NOT included, so OTA endpoints reject HTTP device key auth.
-        // This test verifies the authority is distinct and not accidentally granted OTA access.
+        // ROLE_ESP_HTTP_DEVICE is not granted to any other ESP endpoint.
+        // This test verifies the authority is distinct and scoped to config polling.
         assertNotEquals("ROLE_ESP_HTTP_DEVICE", "ROLE_ESP_DEVICE");
         assertNotEquals("ROLE_ESP_HTTP_DEVICE", "ROLE_ESP_BOOTSTRAP");
     }

@@ -22,11 +22,5 @@
 #define ESP_BOOTSTRAP_KEY ""
 #endif
 
-// OTA signing public key (SPKI PEM, RSA-2048+). Must match the backend private key
-// configured in app.ota.signing-private-key / OTA_SIGNING_PRIVATE_KEY.
-// Leave empty to disable OTA checks safely (the device will not install updates).
-#ifndef OTA_SIGNING_PUBLIC_KEY_PEM
-#define OTA_SIGNING_PUBLIC_KEY_PEM ""
-#endif
 
 #endif // SECRETS_EXAMPLE_H

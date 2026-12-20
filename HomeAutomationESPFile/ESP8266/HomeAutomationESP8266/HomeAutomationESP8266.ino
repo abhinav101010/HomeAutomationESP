@@ -1,12 +1,10 @@
 /*
- * ESP8266 NodeMCU firmware for HomeAutomation (legacy .ino - use src/main.cpp for PlatformIO builds).
+ * ESP8266 NodeMCU for HomeAutomation (legacy .ino - use src/main.cpp for PlatformIO builds).
  *
  * Boards Manager: "esp8266" by ESP8266 Community (tested targeting NodeMCU 1.0 / ESP-12E).
  * Libraries: ArduinoJson (6.x), ESP8266WiFi, ESP8266HTTPClient, WiFiClient, LittleFS (core).
  *
- * Normal device config sync and OTA use the same compile-time environment:
- * - Production (OTA_USE_HTTPS=1, default): HTTPS with strict TLS validation.
- * - Local trusted LAN (OTA_USE_HTTPS=0): plain HTTP to the configured local backend.
+ * Normal device config sync uses plain HTTP to the configured backend.
  */
 
 #include <ESP8266WiFi.h>
@@ -17,7 +15,6 @@
 #include <string.h>
 
 #include "secrets.h"
-#include "ota_update.h"
 
 // -----------------------------------------------------------------------------
 // Central configuration (all user-changeable settings live here)
@@ -26,7 +23,8 @@
 // Device ID generation: prefix + factory MAC (no colons, uppercase).
 static const char *DEVICE_ID_PREFIX = "ESP8266-";
 
-// Backend connection is selected by OTA_USE_HTTPS in ota_config.h.
+// Backend base URL and config path.
+static const char *API_BASE_URL = "http://homeautomationesp.freeutils.store";
 static const char *API_CONFIG_PATH_PREFIX = "/api/esp/config/";
 
 // Bootstrap credential and fallback Wi-Fi credentials are in secrets.h (gitignored).
@@ -90,7 +88,6 @@ static unsigned long lastWifiAttemptMs = 0;
 static uint8_t reconnectFailures = 0;
 static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
 static bool deviceKeyRejected = false;
-static unsigned long lastOtaCheckMs = 0;
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -583,12 +580,7 @@ static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newP
                                 String &newStatus, String &newDeviceKey) {
   if (WiFi.status() != WL_CONNECTED) return CONFIG_FETCH_NETWORK_ERROR;
 
-#if OTA_USE_HTTPS
-  WiFiClientSecure client;
-  otaConfigureSecureClient(client);
-#else
   WiFiClient client;
-#endif
   HTTPClient http;
   http.setTimeout(HTTP_REQUEST_TIMEOUT_MS);
 
@@ -714,7 +706,7 @@ void setup() {
   deviceId = generateDeviceId();
   Serial.print(F("[INFO] Device ID: "));
   Serial.println(deviceId);
-  Serial.println(F("[INFO] Booting ESP8266 firmware"));
+  Serial.println(F("[INFO] Booting ESP8266 device"));
 
   initRelayPins();
 
@@ -743,7 +735,6 @@ void setup() {
   // First poll is due immediately after Wi-Fi becomes available.
   configFetchPending = true;
   lastPollMs = 0;
-  lastOtaCheckMs = millis();
   lastWifiAttemptMs = millis();
 }
 
@@ -758,16 +749,6 @@ void loop() {
   unsigned long now = millis();
   if (configFetchPending || now - lastPollMs >= POLL_INTERVAL_MS) {
     pollConfiguration();
-  }
-
-  if (now - lastOtaCheckMs >= OTA_CHECK_INTERVAL_MS) {
-    const unsigned long otaElapsed = now - lastOtaCheckMs;
-    lastOtaCheckMs = now;
-    Serial.print(F("[OTA][DIAG] 60s OTA scheduler trigger (elapsedMs="));
-    Serial.print(otaElapsed);
-    Serial.println(F(")"));
-    bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
-    otaRunOnce(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
   }
 
   // Lightweight yield to feed WiFi stack / watchdog. No blocking 60s delay.

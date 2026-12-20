@@ -133,4 +133,3 @@ HomeAutomationESPFile/include/secrets.h
 # Arduino CLI temporary data/download/user dirs
 .arduino-cli-data/
 arduino-cli.yml
-publish_new_firmware.sh

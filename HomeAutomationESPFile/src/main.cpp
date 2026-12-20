@@ -5,9 +5,7 @@
  * Libraries: ArduinoJson (6.x), ESP8266WiFi, ESP8266HTTPClient,
  *            WiFiClient, LittleFS (core).
  *
- * Normal device config sync and OTA use the same compile-time environment:
- * - Production (OTA_USE_HTTPS=1, default): HTTPS with strict TLS validation.
- * - Local trusted LAN (OTA_USE_HTTPS=0): plain HTTP to the configured local backend.
+ * Normal device config sync uses plain HTTP to the configured backend.
  */
 
 #include <ESP8266WiFi.h>
@@ -19,7 +17,6 @@
 #include <string.h>
 
 #include "secrets.h"
-#include "ota_update.h"
 
 // -----------------------------------------------------------------------------
 // Central configuration (all user-changeable settings live here)
@@ -28,7 +25,8 @@
 // Device ID generation: prefix + factory MAC (no colons, uppercase).
 static const char *DEVICE_ID_PREFIX = "ESP8266-";
 
-// Backend connection is selected by OTA_USE_HTTPS in ota_config.h.
+// Backend base URL and config path.
+static const char *API_BASE_URL = "http://homeautomationesp.freeutils.store";
 static const char *API_CONFIG_PATH_PREFIX = "/api/esp/config/";
 
 // Bootstrap credential and fallback Wi-Fi credentials are in secrets.h (gitignored).
@@ -90,10 +88,6 @@ static unsigned long lastWifiAttemptMs = 0;
 static uint8_t reconnectFailures = 0;
 static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
 static bool deviceKeyRejected = false;
-static unsigned long lastOtaCheckMs = 0;
-#if OTA_DIAG_MODE
-static bool otaDiagTriggerPending = false;
-#endif
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -156,6 +150,41 @@ static const char *encryptionTypeName(uint8_t type) {
     case ENC_TYPE_AUTO: return "WPA/WPA2/PSK (AUTO)";
     default: return "UNKNOWN";
   }
+}
+
+static void logHeapCheckpoint(const char *tag, const char *stage) {
+  Serial.print(F("[DIAG]["));
+  Serial.print(tag);
+  Serial.print(F("] heap "));
+  Serial.print(stage);
+  Serial.print(F(" free="));
+  Serial.print(ESP.getFreeHeap());
+  Serial.print(F(" frag="));
+  Serial.print(ESP.getHeapFragmentation());
+  Serial.print(F(" maxBlock="));
+  Serial.println(ESP.getMaxFreeBlockSize());
+}
+
+static void logStackWatermark(const char *tag, const char *stage) {
+  // cont_get_free_stack is available on ESP8266 Arduino core.
+  extern uint32_t cont_get_free_stack(void);
+  Serial.print(F("[DIAG]["));
+  Serial.print(tag);
+  Serial.print(F("] stack "));
+  Serial.print(stage);
+  Serial.print(F(" contFree="));
+  Serial.println(cont_get_free_stack());
+}
+
+static void logNetworkDiagnostics(const char *tag) {
+  Serial.print(F("[DIAG]["));
+  Serial.print(tag);
+  Serial.print(F("] wifi="));
+  Serial.print(wifiStatusName(WiFi.status()));
+  Serial.print(F(" ip="));
+  Serial.print(WiFi.localIP().toString());
+  Serial.print(F(" rssi="));
+  Serial.println(WiFi.RSSI());
 }
 
 static void printWifiFailureDiagnostics() {
@@ -611,7 +640,8 @@ static int performConfigRequest(const String &deviceKey, String &newSsid, String
   // header name. This avoids a separate HTTP-key provisioning system.
   // Security tradeoff: credential is exposed on LAN HTTP traffic; never log it.
   if (deviceKey.length() > 0) {
-    http.addHeader(OTA_HEADER_DEVICE_KEY, deviceKey);
+    // Permanent HTTP device key for normal config polling (plain HTTP).
+    http.addHeader("X-ESP-Device-Key", deviceKey);
   }
 
   int code = http.GET();
@@ -801,7 +831,6 @@ void setup() {
   // First poll is due immediately after Wi-Fi becomes available.
   configFetchPending = true;
   lastPollMs = 0;
-  lastOtaCheckMs = millis();
   lastWifiAttemptMs = millis();
 }
 
@@ -816,55 +845,12 @@ void loop() {
   unsigned long now = millis();
   if (configFetchPending || now - lastPollMs >= POLL_INTERVAL_MS) {
     pollConfiguration();
-    // Yield briefly after config polling to allow TLS resources
-    // to be fully released before the next HTTPS operation.
+    // Yield briefly after config polling to allow background housekeeping.
     yield();
     delay(50);
     logHeapCheckpoint("loop", "after-poll-configuration");
   }
 
-  // Automatic OTA check, which also doubles as boot-time version reporting.
-  // The same endpoint reports the installed firmware version and, when an update
-  // is available, downloads/installs it. Runs once shortly after boot and then
-  // every OTA_CHECK_INTERVAL_MS. Independent of relay/config polling. Never
-  // reboots on failure; retries at the next scheduled interval.
-#if OTA_DIAG_MODE
-  // Diagnostic mode: automatic periodic OTA checks are disabled.
-  // A one-time OTA check is triggered by sending 'o' or 'O' over Serial.
-  if (Serial.available() > 0) {
-    int incoming = Serial.read();
-    if (incoming == 'o' || incoming == 'O') {
-      otaDiagTriggerPending = true;
-      Serial.println(F("[OTA][DIAG] One-time OTA check triggered via Serial"));
-    }
-  }
-  if (otaDiagTriggerPending) {
-    otaDiagTriggerPending = false;
-    bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
-    otaCheckAndUpdate(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
-    logHeapCheckpoint("loop", "after-ota-diag-check");
-  }
-#else
-  {
-    static bool otaBootCheckDone = false;
-    bool bootCheckDue = !otaBootCheckDone && savedDeviceKey.length() > 0;
-    bool periodicDue = (now - lastOtaCheckMs >= OTA_CHECK_INTERVAL_MS);
-    if (bootCheckDue || periodicDue) {
-      const unsigned long otaElapsed = now - lastOtaCheckMs;
-      lastOtaCheckMs = now;
-      otaBootCheckDone = true;
-      Serial.print(F("[OTA][DIAG] OTA scheduler trigger (bootCheck="));
-      Serial.print(bootCheckDue ? F("yes") : F("no"));
-      Serial.print(F(" elapsedMs="));
-      Serial.print(otaElapsed);
-      Serial.println(F(")"));
-      bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
-      otaCheckAndUpdate(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
-      logHeapCheckpoint("loop", bootCheckDue ? "after-ota-boot-check" : "after-ota-periodic-check");
-    }
-  }
-#endif
-
-  // Lightweight yield to feed WiFi stack / watchdog. No blocking 60s delay.
+  // Lightweight yield to feed WiFi stack / watchdog. No blocking long delay.
   delay(10);
 }

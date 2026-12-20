@@ -50,7 +50,6 @@ class EspConfigHttpAuthTest {
         deviceA.setWifiPassword("pass-a");
         deviceA.setStatus("1010");
         deviceA.setDeviceKeyHash("$2a$hashA");
-        deviceA.setFirmwareVersion("1.0.0");
 
         deviceB = new Device();
         deviceB.setId(2L);
@@ -59,7 +58,6 @@ class EspConfigHttpAuthTest {
         deviceB.setWifiPassword("pass-b");
         deviceB.setStatus("0101");
         deviceB.setDeviceKeyHash("$2a$hashB");
-        deviceB.setFirmwareVersion("1.0.0");
 
         SecurityContextHolder.clearContext();
     }

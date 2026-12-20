@@ -1,6 +1,6 @@
 # ESP8266 + backend integration
 
-## ESP firmware location
+## ESP8266 source location
 `HomeAutomationESPFile/ESP8266/HomeAutomationESP8266/HomeAutomationESP8266.ino`
 
 NodeMCU firmware only. No ESP32 code added/modified. Android app was not modified.
@@ -99,7 +99,7 @@ ALTER TABLE hae_devices
 - HTTP is acceptable only on a trusted development LAN. Use HTTPS for deployment outside that.
 
 ## Device ID
-Firmware generates `ESP8266-<MAC-no-colons-uppercase>` from factory MAC at runtime (printed to Serial). Register this exact string as the Device ID in the Android app.
+The device generates `ESP8266-<MAC-no-colons-uppercase>` from the factory MAC at runtime (printed to Serial). Register this exact string as the Device ID in the Android app.
 
 ## Build/test status
 Backend: `./gradlew test` → BUILD SUCCESSFUL

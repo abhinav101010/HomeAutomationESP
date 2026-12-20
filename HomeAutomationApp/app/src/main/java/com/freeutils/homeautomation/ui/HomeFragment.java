@@ -24,7 +24,7 @@ import com.freeutils.homeautomation.util.SessionManager;
 
 import java.util.List;
 
-/** Home screen: device cards with four switches and firmware version. */
+/** Home screen: device cards with four relay switches. */
 public class HomeFragment extends Fragment implements DeviceAdapter.DeviceActionListener {
 
     private SessionManager sessionManager;
