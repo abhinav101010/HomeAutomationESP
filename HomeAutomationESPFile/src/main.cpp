@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "secrets.h"
+#include "tcp_client.h"
 
 // -----------------------------------------------------------------------------
 // Central configuration (all user-changeable settings live here)
@@ -88,6 +89,10 @@ static unsigned long lastWifiAttemptMs = 0;
 static uint8_t reconnectFailures = 0;
 static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
 static bool deviceKeyRejected = false;
+
+static EspTcpClient tcpClient;
+static bool tcpClientBegun = false;
+static String lastPublishedStatus = "";
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -832,6 +837,10 @@ void setup() {
   configFetchPending = true;
   lastPollMs = 0;
   lastWifiAttemptMs = millis();
+
+  // Start persistent TCP client (auth uses existing permanent device key).
+  tcpClient.begin(deviceId, savedDeviceKey);
+  tcpClientBegun = true;
 }
 
 void loop() {
@@ -851,6 +860,40 @@ void loop() {
     logHeapCheckpoint("loop", "after-poll-configuration");
   }
 
+  // Maintain persistent TCP connection (non-blocking state machine).
+  if (tcpClientBegun) {
+    // Keep TCP client device key in sync if bootstrap rotated it.
+    tcpClient.setDeviceKey(savedDeviceKey);
+    tcpClient.loop(WiFi.status() == WL_CONNECTED);
+
+    // After (re)authentication server-side status publish is marked dirty.
+    if (tcpClient.isAuthenticated() && (tcpClient.statusDirty() || lastPublishedStatus != lastStatus)) {
+      if (tcpClient.publishRelayStatus(lastStatus)) {
+        lastPublishedStatus = lastStatus;
+        tcpClient.clearStatusDirty();
+      }
+    }
+
+    // Apply relay commands received over TCP.
+    TcpRelayCommand cmd;
+    if (tcpClient.pollCommand(cmd)) {
+      if (!isValidStatus(lastStatus)) lastStatus = "0000";
+      String updated = lastStatus;
+      int idx = cmd.relay - 1;
+      if (idx >= 0 && idx < 4) {
+        updated.setCharAt(idx, cmd.on ? '1' : '0');
+      }
+      applyDeviceStatus(updated);
+      bool published = tcpClient.publishRelayStatus(lastStatus, cmd.commandId);
+      // ACK the command delivery/application attempt. The authoritative state is the RELAY_STATUS message.
+      tcpClient.publishCommandAck(cmd.commandId, published, published ? "" : "Status publish failed");
+      if (published) {
+        lastPublishedStatus = lastStatus;
+      }
+    }
+  }
+
   // Lightweight yield to feed WiFi stack / watchdog. No blocking long delay.
   delay(10);
+  yield();
 }

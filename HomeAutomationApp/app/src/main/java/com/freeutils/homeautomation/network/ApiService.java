@@ -44,4 +44,7 @@ public interface ApiService {
 
     @PATCH("api/devices/{id}/status")
     Call<ApiResponse<Device>> updateDeviceStatus(@Path("id") long id, @Body DeviceStatusRequest request);
+
+    @POST("api/devices/{id}/relays")
+    Call<ApiResponse<Object>> sendRelayCommand(@Path("id") long id, @Body com.freeutils.homeautomation.network.dto.RelayCommandRequest request);
 }

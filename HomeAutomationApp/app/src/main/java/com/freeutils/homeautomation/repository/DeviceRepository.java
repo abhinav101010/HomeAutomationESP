@@ -95,6 +95,37 @@ public class DeviceRepository {
         });
     }
 
+    public void sendRelayCommand(long id, int relay1Based, boolean on, ApiCallback<String> callback) {
+        apiService.sendRelayCommand(id, new com.freeutils.homeautomation.network.dto.RelayCommandRequest(relay1Based, on ? "ON" : "OFF"))
+                .enqueue(new Callback<ApiResponse<Object>>() {
+                    @Override
+                    public void onResponse(Call<ApiResponse<Object>> call, Response<ApiResponse<Object>> response) {
+                        ApiResponse<Object> body = response.body();
+                        if (response.isSuccessful()) {
+                            if (body != null && body.isSuccess()) {
+                                callback.onSuccess(body.getMessage());
+                            } else {
+                                callback.onError(messageFromBody(body, "Failed to send relay command."));
+                            }
+                            return;
+                        }
+                        if (response.code() == 202 && body != null && sentFlag(body)) {
+                            // Command reached the device but was not acknowledged; status may still arrive.
+                            callback.onSuccess(body.getMessage() == null
+                                    ? "Command sent but not confirmed yet."
+                                    : body.getMessage());
+                            return;
+                        }
+                        callback.onError(messageFromError(response, "Failed to send relay command."));
+                    }
+
+                    @Override
+                    public void onFailure(Call<ApiResponse<Object>> call, Throwable t) {
+                        callback.onError(networkMessage(t));
+                    }
+                });
+    }
+
     public void deleteDevice(long id, ApiCallback<Void> callback) {
         apiService.deleteDevice(id).enqueue(new Callback<ApiResponse<Void>>() {
             @Override
@@ -131,6 +162,15 @@ public class DeviceRepository {
             return;
         }
         callback.onError(messageFromError(response, fallback));
+    }
+
+    private boolean sentFlag(ApiResponse<Object> body) {
+        Object data = body.getData();
+        if (data instanceof java.util.Map) {
+            Object sent = ((java.util.Map<?, ?>) data).get("sent");
+            return Boolean.TRUE.equals(sent) || "true".equalsIgnoreCase(String.valueOf(sent));
+        }
+        return false;
     }
 
     private String messageFromBody(ApiResponse<?> body, String fallback) {
