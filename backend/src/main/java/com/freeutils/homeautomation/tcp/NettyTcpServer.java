@@ -19,6 +19,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -156,6 +157,15 @@ public class NettyTcpServer {
             throw new IllegalStateException("TCP TLS key file is missing/unreadable: " + keyFile.getAbsolutePath());
         }
         try {
+            // The ESP8266 uses BearSSL with P-256/RSA-only EC support. Warn early if the
+            // configured chain would be unusable for it (e.g. ECDSA P-384), but do not
+            // change TLS behavior or fail startup for other clients.
+            List<String> compatibilityIssues = TcpCertificateCompatibility.findIssues(certFile);
+            if (!compatibilityIssues.isEmpty()) {
+                log.warn("TCP certificate chain may not be usable by ESP8266 BearSSL (P-256/RSA only): {}",
+                        compatibilityIssues);
+            }
+
             // Certificate chain + private key are loaded from external files; never logged.
             SslContext context = SslContextBuilder.forServer(certFile, keyFile).build();
             log.info("TCP TLS context initialized from configured certificate/key files");
