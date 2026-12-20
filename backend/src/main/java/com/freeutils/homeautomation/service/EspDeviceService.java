@@ -35,6 +35,7 @@ public class EspDeviceService {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         boolean bootstrap = hasAuthority(auth, "ROLE_ESP_BOOTSTRAP");
         boolean deviceAuth = hasAuthority(auth, "ROLE_ESP_DEVICE");
+        boolean httpDeviceAuth = hasAuthority(auth, "ROLE_ESP_HTTP_DEVICE");
 
         String rawKeyToReturn = null;
 
@@ -51,6 +52,14 @@ public class EspDeviceService {
             if (hash == null || hash.isBlank() || !passwordEncoder.matches(provided, hash)) {
                 throw new UnauthorizedEspException("Invalid device key");
             }
+        } else if (httpDeviceAuth) {
+            // Dedicated HTTP device key: validate against stored HTTP device key hash.
+            // Do not rotate or return a new key; this key is only for config polling.
+            String provided = auth.getCredentials() == null ? "" : auth.getCredentials().toString();
+            String hash = device.getHttpDeviceKeyHash();
+            if (hash == null || hash.isBlank() || !passwordEncoder.matches(provided, hash)) {
+                throw new UnauthorizedEspException("Invalid HTTP device key");
+            }
         } else {
             // Should be prevented by filter, but fail closed.
             throw new UnauthorizedEspException("Missing ESP credentials");
@@ -62,7 +71,7 @@ public class EspDeviceService {
                 device.getWifiPassword(),
                 device.getStatus(),
                 rawKeyToReturn,
-                device.getFirmwareVersion()
+                bootstrap ? generateHttpDeviceKey(device) : null
         );
         return ResponseEntity.ok(ApiResponse.ok("Configuration fetched successfully", payload));
     }
@@ -79,5 +88,16 @@ public class EspDeviceService {
         byte[] bytes = new byte[32];
         new SecureRandom().nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    /**
+     * Generates and stores a dedicated HTTP device key for the given device.
+     * Returns the raw key (to be sent to the ESP once) and stores only the BCrypt hash.
+     */
+    private String generateHttpDeviceKey(Device device) {
+        String newKey = generateSecureDeviceKey();
+        device.setHttpDeviceKeyHash(passwordEncoder.encode(newKey));
+        deviceRepository.save(device);
+        return newKey;
     }
 }

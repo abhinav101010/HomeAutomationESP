@@ -5,9 +5,7 @@
  * Libraries: ArduinoJson (6.x), ESP8266WiFi, ESP8266HTTPClient,
  *            WiFiClient, LittleFS (core).
  *
- * Normal device config sync and OTA use the same compile-time environment:
- * - Production (OTA_USE_HTTPS=1, default): HTTPS with strict TLS validation.
- * - Local trusted LAN (OTA_USE_HTTPS=0): plain HTTP to the configured local backend.
+ * Normal device config sync uses plain HTTP to the configured backend.
  */
 
 #include <ESP8266WiFi.h>
@@ -19,7 +17,6 @@
 #include <string.h>
 
 #include "secrets.h"
-#include "ota_update.h"
 
 // -----------------------------------------------------------------------------
 // Central configuration (all user-changeable settings live here)
@@ -28,7 +25,8 @@
 // Device ID generation: prefix + factory MAC (no colons, uppercase).
 static const char *DEVICE_ID_PREFIX = "ESP8266-";
 
-// Backend connection is selected by OTA_USE_HTTPS in ota_config.h.
+// Backend base URL and config path.
+static const char *API_BASE_URL = "http://homeautomationesp.freeutils.store";
 static const char *API_CONFIG_PATH_PREFIX = "/api/esp/config/";
 
 // Bootstrap credential and fallback Wi-Fi credentials are in secrets.h (gitignored).
@@ -90,7 +88,6 @@ static unsigned long lastWifiAttemptMs = 0;
 static uint8_t reconnectFailures = 0;
 static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
 static bool deviceKeyRejected = false;
-static unsigned long lastOtaCheckMs = 0;
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -153,6 +150,41 @@ static const char *encryptionTypeName(uint8_t type) {
     case ENC_TYPE_AUTO: return "WPA/WPA2/PSK (AUTO)";
     default: return "UNKNOWN";
   }
+}
+
+static void logHeapCheckpoint(const char *tag, const char *stage) {
+  Serial.print(F("[DIAG]["));
+  Serial.print(tag);
+  Serial.print(F("] heap "));
+  Serial.print(stage);
+  Serial.print(F(" free="));
+  Serial.print(ESP.getFreeHeap());
+  Serial.print(F(" frag="));
+  Serial.print(ESP.getHeapFragmentation());
+  Serial.print(F(" maxBlock="));
+  Serial.println(ESP.getMaxFreeBlockSize());
+}
+
+static void logStackWatermark(const char *tag, const char *stage) {
+  // cont_get_free_stack is available on ESP8266 Arduino core.
+  extern uint32_t cont_get_free_stack(void);
+  Serial.print(F("[DIAG]["));
+  Serial.print(tag);
+  Serial.print(F("] stack "));
+  Serial.print(stage);
+  Serial.print(F(" contFree="));
+  Serial.println(cont_get_free_stack());
+}
+
+static void logNetworkDiagnostics(const char *tag) {
+  Serial.print(F("[DIAG]["));
+  Serial.print(tag);
+  Serial.print(F("] wifi="));
+  Serial.print(wifiStatusName(WiFi.status()));
+  Serial.print(F(" ip="));
+  Serial.print(WiFi.localIP().toString());
+  Serial.print(F(" rssi="));
+  Serial.println(WiFi.RSSI());
 }
 
 static void printWifiFailureDiagnostics() {
@@ -338,7 +370,7 @@ static bool restoreBackup() {
 static bool saveConfig(const String &ssid, const String &password,
                        const String &deviceKey, const String &status) {
   // Never persist empty credentials/keys or an invalid status over valid values.
-  if (ssid.length() == 0 || password.length() == 0 || deviceKey.length() == 0
+  if (ssid.length() == 0 || password.length() == 0 || deviceKey == nullptr || deviceKey.length() == 0
       || !isValidStatus(status)) {
     Serial.println(F("[WARN] Refusing to save empty or invalid config values"));
     return false;
@@ -511,11 +543,8 @@ static bool ensureWifiConnected() {
 
 static String buildConfigUrl() {
   String url;
-  url.reserve(strlen(API_BASE_URL) + 8 + strlen(API_CONFIG_PATH_PREFIX)
-              + deviceId.length() + 1);
+  url.reserve(strlen(API_BASE_URL) + strlen(API_CONFIG_PATH_PREFIX) + deviceId.length() + 1);
   url = API_BASE_URL;
-  url += ':';
-  url += String(API_PORT);
   url += API_CONFIG_PATH_PREFIX;
   url += deviceId;
   return url;
@@ -579,30 +608,40 @@ static bool parseConfigResponse(HTTPClient &http, String &newSsid, String &newPa
   return true;
 }
 
-static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newPassword,
+static int performConfigRequest(const String &deviceKey, String &newSsid, String &newPassword,
                                 String &newStatus, String &newDeviceKey) {
   if (WiFi.status() != WL_CONNECTED) return CONFIG_FETCH_NETWORK_ERROR;
 
-#if OTA_USE_HTTPS
-  WiFiClientSecure client;
-  otaConfigureSecureClient(client);
-#else
+  // Normal device communication uses plain HTTP (WiFiClient, not WiFiClientSecure).
+  // No time sync needed for HTTP. No TLS initialization.
   WiFiClient client;
-#endif
   HTTPClient http;
   http.setTimeout(HTTP_REQUEST_TIMEOUT_MS);
+  // Never follow redirects (e.g. HTTP->HTTPS). Redirects can silently introduce
+  // TLS or send requests to unexpected hosts; we handle them explicitly.
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
 
   String url = buildConfigUrl();
+  logNetworkDiagnostics("config-request-begin");
+  logHeapCheckpoint("config-request", "before-begin");
   if (!http.begin(client, url)) {
     Serial.println(F("[ERROR] Could not start config request"));
+    logHeapCheckpoint("config-request", "after-begin-failed");
     return CONFIG_FETCH_NETWORK_ERROR;
   }
   HttpClientGuard httpGuard(http);
+  logHeapCheckpoint("config-request", "after-begin");
 
-  if (useDeviceKey) {
-    http.addHeader("X-ESP-Device-Key", savedDeviceKey);
-  } else {
-    http.addHeader("X-ESP-Bootstrap-Key", ESP_BOOTSTRAP_KEY);
+  // Collect Location header for redirect diagnostics only (no secrets).
+  const char *headerKeys[] = {"Location"};
+  http.collectHeaders(headerKeys, 1);
+
+  // Send the existing permanent device key over plain HTTP using the established
+  // header name. This avoids a separate HTTP-key provisioning system.
+  // Security tradeoff: credential is exposed on LAN HTTP traffic; never log it.
+  if (deviceKey.length() > 0) {
+    // Permanent HTTP device key for normal config polling (plain HTTP).
+    http.addHeader("X-ESP-Device-Key", deviceKey);
   }
 
   int code = http.GET();
@@ -611,38 +650,50 @@ static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newP
     Serial.println(HTTPClient::errorToString(code));
     Serial.print(F("[ERROR] Request URL: "));
     Serial.println(url);
+    logNetworkDiagnostics("config-request-failed");
+    logHeapCheckpoint("config-request", "after-get-failed");
     return CONFIG_FETCH_NETWORK_ERROR;
   }
   if (code != 200) {
     Serial.print(F("[WARN] Config request failed, HTTP code: "));
     Serial.println(code);
+    if (code == 301 || code == 302 || code == 307 || code == 308) {
+      String location = http.header("Location");
+      Serial.print(F("[WARN] Redirect detected (not followed). Location: "));
+      Serial.println(location.length() > 0 ? location : String("(missing)"));
+      Serial.println(F("[WARN] Normal relay polling stays on HTTP; fix server/proxy redirect configuration"));
+    }
+    logNetworkDiagnostics("config-request-non200");
+    logHeapCheckpoint("config-request", "after-get-non200");
     if (code == 401) return CONFIG_FETCH_KEY_REJECTED;
     if (code == 404) return CONFIG_FETCH_DEVICE_UNKNOWN;
     return CONFIG_FETCH_NETWORK_ERROR;
   }
 
+  logNetworkDiagnostics("config-request-success");
+  logHeapCheckpoint("config-request", "after-get-success");
   if (!parseConfigResponse(http, newSsid, newPassword, newStatus, newDeviceKey)) {
+    logHeapCheckpoint("config-request", "after-parse-failed");
     return CONFIG_FETCH_INVALID_PAYLOAD;
   }
+  logHeapCheckpoint("config-request", "after-parse-success");
   return CONFIG_FETCH_OK;
 }
 
 static int fetchDeviceConfig(String &newSsid, String &newPassword,
                              String &newStatus, String &newDeviceKey) {
-  // Normal polling uses the issued device key and never rotates it.
-  if (savedDeviceKey.length() > 0 && !deviceKeyRejected) {
-    int result = performConfigRequest(true, newSsid, newPassword, newStatus, newDeviceKey);
-    if (result == CONFIG_FETCH_OK) return result;
-    if (result == CONFIG_FETCH_KEY_REJECTED) {
-      deviceKeyRejected = true;
-      Serial.println(F("[WARN] Device key rejected; trying bootstrap recovery"));
-    } else {
-      return result;
-    }
+  // Normal config polling uses the existing permanent device key over plain HTTP.
+  // No separate HTTP key provisioning, no session token, no HTTPS, no TLS.
+  if (savedDeviceKey.length() == 0) {
+    Serial.println(F("[WARN] Device key not provisioned; config polling skipped"));
+    return CONFIG_FETCH_NETWORK_ERROR;
   }
 
-  // Bootstrap rotates the key; the raw key is returned once and saved below on success.
-  return performConfigRequest(false, newSsid, newPassword, newStatus, newDeviceKey);
+  int result = performConfigRequest(savedDeviceKey, newSsid, newPassword, newStatus, newDeviceKey);
+  if (result == CONFIG_FETCH_KEY_REJECTED) {
+    Serial.println(F("[WARN] Device key rejected by backend; config polling paused"));
+  }
+  return result;
 }
 
 static void processConfigResponse(const String &newSsid, const String &newPassword,
@@ -690,6 +741,7 @@ static void processConfigResponse(const String &newSsid, const String &newPasswo
 
 static void pollConfiguration() {
   String newSsid, newPassword, newStatus, newDeviceKey;
+  logNetworkDiagnostics("poll-configuration-start");
   int result = fetchDeviceConfig(newSsid, newPassword, newStatus, newDeviceKey);
 
   if (result == CONFIG_FETCH_OK) {
@@ -730,6 +782,35 @@ void setup() {
   }
 
   bool configLoaded = loadConfig(savedSsid, savedPassword, savedDeviceKey, lastStatus);
+
+  // TEMP DIAGNOSTIC (remove after debugging HTTP 401): load existing /esp_config.json
+  // using the current configuration-loading code and report field presence/lengths only.
+  // No values, no writes, no FS reset/erase, no behavior changes.
+  {
+    Serial.println(F("[DIAG] --- saved /esp_config.json diagnostic (no secrets) ---"));
+    Serial.print(F("[DIAG] LittleFS mounted: "));
+    Serial.println(fsMounted ? F("YES") : F("NO"));
+    bool configExists = fsMounted && LittleFS.exists(CONFIG_FILE);
+    Serial.print(F("[DIAG] /esp_config.json exists: "));
+    Serial.println(configExists ? F("YES") : F("NO"));
+
+    String dSsid, dPass, dKey, dStatus;
+    bool dLoaded = loadConfig(dSsid, dPass, dKey, dStatus); // read-only load into temps
+    Serial.print(F("[DIAG] loadConfig(/esp_config.json) valid: "));
+    Serial.println(dLoaded ? F("YES") : F("NO"));
+    Serial.print(F("[DIAG] ssid field present: "));
+    Serial.println((dLoaded && dSsid.length() > 0) ? F("YES") : F("NO"));
+    Serial.print(F("[DIAG] password field present: "));
+    Serial.println((dLoaded && dPass.length() > 0) ? F("YES") : F("NO"));
+    Serial.print(F("[DIAG] deviceKey field present: "));
+    Serial.println((dLoaded && dKey.length() > 0) ? F("YES") : F("NO"));
+    Serial.print(F("[DIAG] deviceKey length: "));
+    Serial.println((dLoaded && dKey.length() > 0) ? (int)dKey.length() : 0);
+    Serial.print(F("[DIAG] loadConfig() result (startup): "));
+    Serial.println(configLoaded ? F("VALID") : F("NOT LOADED/INVALID"));
+    Serial.println(F("[DIAG] --- end diagnostic ---"));
+  }
+
   // Restore the last valid status before any network activity; malformed status is never applied.
   applyDeviceStatus(configLoaded ? lastStatus : String("0000"));
 
@@ -750,7 +831,6 @@ void setup() {
   // First poll is due immediately after Wi-Fi becomes available.
   configFetchPending = true;
   lastPollMs = 0;
-  lastOtaCheckMs = millis();
   lastWifiAttemptMs = millis();
 }
 
@@ -765,18 +845,12 @@ void loop() {
   unsigned long now = millis();
   if (configFetchPending || now - lastPollMs >= POLL_INTERVAL_MS) {
     pollConfiguration();
+    // Yield briefly after config polling to allow background housekeeping.
+    yield();
+    delay(50);
+    logHeapCheckpoint("loop", "after-poll-configuration");
   }
 
-  if (now - lastOtaCheckMs >= OTA_CHECK_INTERVAL_MS) {
-    const unsigned long otaElapsed = now - lastOtaCheckMs;
-    lastOtaCheckMs = now;
-    Serial.print(F("[OTA][DIAG] 60s OTA scheduler trigger (elapsedMs="));
-    Serial.print(otaElapsed);
-    Serial.println(F(")"));
-    bool useDeviceKey = savedDeviceKey.length() > 0 && !deviceKeyRejected;
-    otaRunOnce(deviceId, useDeviceKey, savedDeviceKey, ESP_BOOTSTRAP_KEY, FIRMWARE_VERSION);
-  }
-
-  // Lightweight yield to feed WiFi stack / watchdog. No blocking 60s delay.
+  // Lightweight yield to feed WiFi stack / watchdog. No blocking long delay.
   delay(10);
 }

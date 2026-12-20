@@ -6,7 +6,6 @@ import com.freeutils.homeautomation.network.dto.DeviceRequest;
 import com.freeutils.homeautomation.network.dto.DeviceStatusRequest;
 import com.freeutils.homeautomation.network.dto.DeviceUpdateRequest;
 import com.freeutils.homeautomation.network.dto.LoginRequest;
-import com.freeutils.homeautomation.network.dto.OtaStatusResponse;
 import com.freeutils.homeautomation.network.dto.RegisterRequest;
 
 import java.util.List;
@@ -45,13 +44,4 @@ public interface ApiService {
 
     @PATCH("api/devices/{id}/status")
     Call<ApiResponse<Device>> updateDeviceStatus(@Path("id") long id, @Body DeviceStatusRequest request);
-
-    @GET("api/ota/updates")
-    Call<ApiResponse<List<OtaStatusResponse>>> getOtaUpdates();
-
-    @POST("api/ota/devices/{deviceDbId}/updates/{jobId}/approve")
-    Call<ApiResponse<Void>> approveOtaUpdate(@Path("deviceDbId") long deviceDbId, @Path("jobId") long jobId);
-
-    @POST("api/ota/devices/{deviceDbId}/updates/{jobId}/postpone")
-    Call<ApiResponse<Void>> postponeOtaUpdate(@Path("deviceDbId") long deviceDbId, @Path("jobId") long jobId);
 }

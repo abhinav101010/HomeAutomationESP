@@ -18,19 +18,33 @@ import java.util.Collections;
 /**
  * Applies ESP-specific header authentication for /api/esp/** requests.
  * Uses no user JWT and no user identity.
+ *
+ * Supports three credential types:
+ *   1. X-ESP-Device-Key      -> ROLE_ESP_DEVICE (permanent device key, validated against stored hash)
+ *   2. X-ESP-Bootstrap-Key   -> ROLE_ESP_BOOTSTRAP (bootstrap secret, validated against configured value)
+ *   3. X-ESP-HTTP-Device-Key -> ROLE_ESP_HTTP_DEVICE (dedicated HTTP device key, validated against stored hash)
+ *
+ * Credential types 1 and 2 must only be sent over HTTPS. Type 3 is intended for plain HTTP
+ * but is accepted on any transport by the filter; endpoint-level @PreAuthorize restrictions
+ * control which authorities can access which endpoints.
+ *
+ * Type 3 (ROLE_ESP_HTTP_DEVICE) is only authorized for GET /api/esp/config/{deviceId}.
  */
 @Component
 public class EspAuthenticationFilter extends OncePerRequestFilter {
 
     public static final String HEADER_BOOTSTRAP_KEY = "X-ESP-Bootstrap-Key";
     public static final String HEADER_DEVICE_KEY = "X-ESP-Device-Key";
+    public static final String HEADER_HTTP_DEVICE_KEY = "X-ESP-HTTP-Device-Key";
 
     public static final String ROLE_ESP_BOOTSTRAP = "ROLE_ESP_BOOTSTRAP";
     public static final String ROLE_ESP_DEVICE = "ROLE_ESP_DEVICE";
+    public static final String ROLE_ESP_HTTP_DEVICE = "ROLE_ESP_HTTP_DEVICE";
 
     private final String configuredBootstrapKey;
 
-    public EspAuthenticationFilter(@org.springframework.beans.factory.annotation.Value("${app.esp.bootstrap-key}") String configuredBootstrapKey) {
+    public EspAuthenticationFilter(
+            @org.springframework.beans.factory.annotation.Value("${app.esp.bootstrap-key}") String configuredBootstrapKey) {
         this.configuredBootstrapKey = configuredBootstrapKey;
     }
 
@@ -45,13 +59,16 @@ public class EspAuthenticationFilter extends OncePerRequestFilter {
                                     FilterChain filterChain) throws ServletException, IOException {
         String bootstrapKey = request.getHeader(HEADER_BOOTSTRAP_KEY);
         String deviceKey = request.getHeader(HEADER_DEVICE_KEY);
+        String httpDeviceKey = request.getHeader(HEADER_HTTP_DEVICE_KEY);
 
-        // Prefer explicit device key when both are present; bootstrap fallback is handled by firmware.
+        // Prefer explicit device key when multiple credentials are present.
         if (deviceKey != null && !deviceKey.isBlank()) {
             setAuthentication(ROLE_ESP_DEVICE, deviceKey.trim());
         } else if (bootstrapKey != null && !bootstrapKey.isBlank()
                 && constantTimeEquals(bootstrapKey.trim(), configuredBootstrapKey)) {
             setAuthentication(ROLE_ESP_BOOTSTRAP, "bootstrap");
+        } else if (httpDeviceKey != null && !httpDeviceKey.isBlank()) {
+            setAuthentication(ROLE_ESP_HTTP_DEVICE, httpDeviceKey.trim());
         } else {
             SecurityContextHolder.clearContext();
             writeUnauthorized(response);

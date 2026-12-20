@@ -17,12 +17,9 @@ HomeAutomationESP/
 │   └── build.gradle
 ├── HomeAutomationApp/            # Android app (Gradle Kotlin DSL)
 ├── HomeAutomationESPFile/        # ESP8266 NodeMCU firmware (Arduino/PlatformIO)
-│   ├── src/main.cpp              # PlatformIO build source (includes secure OTA)
-│   ├── include/ota_config.h      # Shared OTA constants and TLS trust anchor
-│   ├── include/ota_update.h      # Shared HTTPS OTA helper
+│   └── src/main.cpp              # PlatformIO build source
 │   └── ESP8266/HomeAutomationESP8266/
 │       └── HomeAutomationESP8266.ino
-└── docs/OTA.md                   # Key generation, publishing and rollout guide
 ```
 
 ## Quick start: local development
@@ -64,16 +61,10 @@ device, override `BASE_URL` to your Mac's LAN IP (e.g. `http://192.168.1.10:8080
 
 ### 4. ESP8266 firmware
 
-Flash via Arduino IDE / PlatformIO. Put Wi-Fi credentials, `ESP_BOOTSTRAP_KEY`,
-`FIRMWARE_VERSION` and the OTA public key in the gitignored
-`HomeAutomationESPFile/include/secrets.h` (see `secrets.example.h`).
-Config/relay sync remains plain HTTP on port 80; firmware updates use HTTPS with
-strict certificate validation and no insecure fallback.
-
-### 5. OTA firmware updates
-
-See `docs/OTA.md` for signing-key generation, backend configuration, admin
-upload/publish APIs, owner approval in Android, and device rollout details.
+Open `HomeAutomationESPFile` in PlatformIO. Copy `include/secrets.example.h` to
+`include/secrets.h` (gitignored) and fill in your Wi-Fi fallback and bootstrap key.
+Build and flash the `nodemcuv2` environment. The ESP polls
+`GET /api/esp/config/{deviceId}` over HTTP for relay state updates.
 
 ## Environment variables
 
