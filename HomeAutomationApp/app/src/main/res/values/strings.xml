@@ -1,3 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Home Automation</string>
     <string name="login">Login</string>
@@ -20,6 +21,7 @@
     <string name="no_devices">No devices added yet. Open the menu to add your first device.</string>
     <string name="home">Home</string>
     <string name="all_devices">All Devices</string>
+    <string name="home_dashboard">Home Dashboard</string>
     <string name="drawer_header_title">HomeAutomation</string>
     <string name="navigation_drawer_open">Open navigation drawer</string>
     <string name="navigation_drawer_close">Close navigation drawer</string>
@@ -39,4 +41,6 @@
     <string name="edit">Edit</string>
     <string name="device_online">Connected</string>
     <string name="device_offline">Offline</string>
+    <string name="total_devices_label">%d devices</string>
+    <string name="connected_devices_label">%d connected</string>
 </resources>

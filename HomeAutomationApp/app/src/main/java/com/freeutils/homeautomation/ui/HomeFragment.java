@@ -1,6 +1,8 @@
 package com.freeutils.homeautomation.ui;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -18,9 +20,11 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import com.freeutils.homeautomation.R;
 import com.freeutils.homeautomation.model.Device;
 import com.freeutils.homeautomation.network.ApiCallback;
+import com.freeutils.homeautomation.network.dto.RelayCommandResult;
 import com.freeutils.homeautomation.repository.AuthRepository;
 import com.freeutils.homeautomation.repository.DeviceRepository;
 import com.freeutils.homeautomation.util.SessionManager;
+import com.google.android.material.chip.Chip;
 
 import java.util.List;
 
@@ -34,6 +38,14 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
     private TextView emptyView;
     private View progress;
     private SwipeRefreshLayout swipeRefresh;
+    private Chip chipTotalDevices;
+    private Chip chipConnectedDevices;
+
+    // Automatic refresh: 10-second interval, single in-flight request at a time.
+    private static final long REFRESH_INTERVAL_MS = 10_000L;
+    private final Handler refreshHandler = new Handler(Looper.getMainLooper());
+    private final Runnable periodicRefreshRunnable = this::performPeriodicRefresh;
+    private boolean isRefreshing = false;
 
     @Nullable
     @Override
@@ -52,50 +64,126 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
         emptyView = view.findViewById(R.id.textEmpty);
         progress = view.findViewById(R.id.progress);
         swipeRefresh = view.findViewById(R.id.swipeRefresh);
+        chipTotalDevices = view.findViewById(R.id.chipTotalDevices);
+        chipConnectedDevices = view.findViewById(R.id.chipConnectedDevices);
 
         RecyclerView recyclerView = view.findViewById(R.id.recyclerDevices);
         recyclerView.setLayoutManager(new LinearLayoutManager(requireContext()));
         adapter = new DeviceAdapter(this);
         recyclerView.setAdapter(adapter);
 
-        swipeRefresh.setOnRefreshListener(this::loadDevices);
+        swipeRefresh.setOnRefreshListener(() -> loadDevices(true));
     }
 
     @Override
     public void onResume() {
         super.onResume();
         if (sessionManager.isLoggedIn()) {
-            loadDevices();
+            loadDevices(true);
+            startPeriodicRefresh();
         } else {
             navigateToLogin();
         }
     }
 
-    private void loadDevices() {
-        showLoading(true);
+    @Override
+    public void onPause() {
+        super.onPause();
+        stopPeriodicRefresh();
+    }
+
+    @Override
+    public void onDestroyView() {
+        super.onDestroyView();
+        stopPeriodicRefresh();
+    }
+
+    private void loadDevices(boolean manual) {
+        if (isRefreshing) {
+            // A refresh is already in flight; skip to avoid overlapping requests.
+            return;
+        }
+        isRefreshing = true;
+
+        if (manual) {
+            showLoading(true);
+        }
+
         deviceRepository.getDevices(new ApiCallback<List<Device>>() {
             @Override
             public void onSuccess(List<Device> result) {
                 if (!isAdded()) return;
-                showLoading(false);
+                isRefreshing = false;
+                if (manual) {
+                    showLoading(false);
+                }
                 adapter.setDevices(result);
+                updateDashboardStats(result);
                 boolean empty = result == null || result.isEmpty();
                 emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
+                // Schedule next automatic refresh after a successful load.
+                schedulePeriodicRefresh();
             }
 
             @Override
             public void onError(String message) {
                 if (!isAdded()) return;
-                showLoading(false);
-                Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
-                // Keep existing list; show empty state only if we have nothing.
-                emptyView.setVisibility(adapter.getItemCount() == 0 ? View.VISIBLE : View.GONE);
-                if (isUnauthorized(message)) {
-                    authRepository.logout();
-                    navigateToLogin();
+                isRefreshing = false;
+                if (manual) {
+                    showLoading(false);
+                    Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
+                    if (isUnauthorized(message)) {
+                        authRepository.logout();
+                        navigateToLogin();
+                    }
                 }
+                // Automatic refresh errors are silent: keep the last successfully fetched data.
+                schedulePeriodicRefresh();
             }
         });
+    }
+
+    private void updateDashboardStats(List<Device> devices) {
+        int total = devices == null ? 0 : devices.size();
+        int connected = 0;
+        if (devices != null) {
+            for (Device d : devices) {
+                if (d.isOnline()) {
+                    connected++;
+                }
+            }
+        }
+        if (chipTotalDevices != null) {
+            chipTotalDevices.setText(getString(R.string.total_devices_label, total));
+        }
+        if (chipConnectedDevices != null) {
+            chipConnectedDevices.setText(getString(R.string.connected_devices_label, connected));
+        }
+    }
+
+    /** Starts the 10-second periodic refresh timer. Safe to call multiple times. */
+    private void startPeriodicRefresh() {
+        stopPeriodicRefresh();
+        refreshHandler.postDelayed(periodicRefreshRunnable, REFRESH_INTERVAL_MS);
+    }
+
+    /** Stops the periodic refresh timer. */
+    private void stopPeriodicRefresh() {
+        refreshHandler.removeCallbacks(periodicRefreshRunnable);
+    }
+
+    /** Schedules the next automatic refresh after the current one completes. */
+    private void schedulePeriodicRefresh() {
+        stopPeriodicRefresh();
+        refreshHandler.postDelayed(periodicRefreshRunnable, REFRESH_INTERVAL_MS);
+    }
+
+    /** Performs a silent automatic refresh (no loading indicator, no error toast). */
+    private void performPeriodicRefresh() {
+        if (!isAdded() || !sessionManager.isLoggedIn()) {
+            return;
+        }
+        loadDevices(false);
     }
 
     private void showLoading(boolean loading) {
@@ -109,31 +197,41 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
 
     @Override
     public void onToggle(Device device, int switchIndex, boolean isOn, DeviceAdapter.ToggleCallback callback) {
-        // Send relay command via backend -> Netty -> ESP. Do not mark state changed until device reports status.
-        deviceRepository.sendRelayCommand(device.getId(), switchIndex + 1, isOn, new ApiCallback<String>() {
+        // Send relay command via backend -> Netty -> ESP. The backend persists the desired
+        // status to the DB immediately regardless of TCP connectivity, so any response
+        // carrying a 4-char status is authoritative for local UI state.
+        deviceRepository.sendRelayCommand(device.getId(), switchIndex + 1, isOn, new ApiCallback<RelayCommandResult>() {
             @Override
-            public void onSuccess(String result) {
-                if (isAdded()) {
+            public void onSuccess(RelayCommandResult result) {
+                if (!isAdded()) return;
+                String status = result.getStatus();
+                if (status != null) {
+                    // Authoritative: reflect the confirmed status locally. The switch is
+                    // already in the toggled position; just re-enable via the callback.
+                    device.setStatus(status);
+                    callback.onComplete(true, status);
+                    Toast.makeText(requireContext(), result.getMessage(), Toast.LENGTH_SHORT).show();
+                } else {
+                    // No usable status in response: don't trust local state, fall back.
+                    callback.onComplete(false, null);
                     Toast.makeText(requireContext(),
-                            result == null ? "Command sent." : result,
-                            Toast.LENGTH_SHORT).show();
+                            "Command status unknown — refreshing devices.", Toast.LENGTH_LONG).show();
+                    loadDevices(true);
                 }
-                // Revert optimistic toggle; actual state will refresh from backend device status.
-                callback.onComplete(false, null);
-                loadDevices();
             }
 
             @Override
             public void onError(String message) {
-                if (isAdded()) {
-                    Toast.makeText(requireContext(), "Failed to send command: " + message, Toast.LENGTH_LONG).show();
-                }
+                if (!isAdded()) return;
+                // Genuine failure (network error, 401, etc.): no authoritative status.
+                // Revert the switch locally and re-sync from the server.
                 callback.onComplete(false, null);
+                Toast.makeText(requireContext(), "Failed to send command: " + message, Toast.LENGTH_LONG).show();
                 if (isUnauthorized(message)) {
                     authRepository.logout();
                     navigateToLogin();
                 } else {
-                    loadDevices();
+                    loadDevices(true);
                 }
             }
         });

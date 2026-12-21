@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Card dimensions -->
+    <dimen name="card_corner_radius">20dp</dimen>
+    <dimen name="card_padding">20dp</dimen>
+    <dimen name="card_margin_bottom">16dp</dimen>
+    <dimen name="screen_padding">16dp</dimen>
+
+    <!-- Switch dimensions (larger, easier to operate) -->
+    <dimen name="switch_track_width">60dp</dimen>
+    <dimen name="switch_track_height">20dp</dimen>
+    <dimen name="switch_thumb_size">28dp</dimen>
+    <dimen name="switch_touch_padding">12dp</dimen>
+    <dimen name="switch_label_text_size">14sp</dimen>
+    <dimen name="switch_label_spacing">8dp</dimen>
+
+    <!-- Header -->
+    <dimen name="header_padding_vertical">12dp</dimen>
+    <dimen name="header_padding_horizontal">20dp</dimen>
+    <dimen name="stat_chip_corner_radius">12dp</dimen>
+    <dimen name="stat_chip_padding_vertical">8dp</dimen>
+    <dimen name="stat_chip_padding_horizontal">16dp</dimen>
+
+    <!-- Typography -->
+    <dimen name="text_dashboard_title">20sp</dimen>
+    <dimen name="text_device_name">18sp</dimen>
+    <dimen name="text_device_id">13sp</dimen>
+    <dimen name="text_status_label">13sp</dimen>
+    <dimen name="text_stat_value">16sp</dimen>
+    <dimen name="text_stat_label">12sp</dimen>
+    <dimen name="text_empty">16sp</dimen>
+</resources>

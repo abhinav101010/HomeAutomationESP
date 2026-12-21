@@ -1,13 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="purple_200">#FFBB86FC</color>
-    <color name="purple_500">#FF6200EE</color>
-    <color name="purple_700">#FF3700B3</color>
-    <color name="teal_200">#FF03DAC5</color>
-    <color name="teal_700">#FF018786</color>
-    <color name="black">#FF000000</color>
-    <color name="white">#FFFFFFFF</color>
-    <!-- Live TCP connection status: theme-safe green/gray. -->
-    <color name="status_online">#FF2E7D32</color>
-    <color name="status_offline">#FF757575</color>
+    <!-- Background surfaces -->
+    <color name="bg_main">#FF101114</color>
+    <color name="bg_card">#FF1C1E24</color>
+    <color name="bg_elevated">#FF252832</color>
+
+    <!-- Primary brand (refined violet) -->
+    <color name="primary">#FFA78BFA</color>
+    <color name="primary_variant">#FF8B5CF6</color>
+    <color name="on_primary">#FF101114</color>
+
+    <!-- Text -->
+    <color name="text_primary">#FFF5F5F7</color>
+    <color name="text_secondary">#FFA1A1AA</color>
+    <color name="text_disabled">#FF52525B</color>
+
+    <!-- Status -->
+    <color name="status_online">#FF4ADE80</color>
+    <color name="status_offline">#FFF87171</color>
+
+    <!-- Chip background for stat chips -->
+    <color name="chip_bg">#FF252832</color>
+
+    <!-- Legacy names kept for backward compatibility -->
+    <color name="purple_200">#FFA78BFA</color>
+    <color name="purple_500">#FFA78BFA</color>
+    <color name="purple_700">#FF8B5CF6</color>
+    <color name="teal_200">#FFA78BFA</color>
+    <color name="teal_700">#FF8B5CF6</color>
+    <color name="black">#FF101114</color>
+    <color name="white">#FFF5F5F7</color>
 </resources>

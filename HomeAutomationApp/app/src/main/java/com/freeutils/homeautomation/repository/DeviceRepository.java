@@ -8,6 +8,7 @@ import com.freeutils.homeautomation.network.RetrofitClient;
 import com.freeutils.homeautomation.network.dto.DeviceRequest;
 import com.freeutils.homeautomation.network.dto.DeviceStatusRequest;
 import com.freeutils.homeautomation.network.dto.DeviceUpdateRequest;
+import com.freeutils.homeautomation.network.dto.RelayCommandResult;
 import com.freeutils.homeautomation.util.SessionManager;
 import com.google.gson.Gson;
 import com.google.gson.JsonSyntaxException;
@@ -15,6 +16,7 @@ import com.google.gson.JsonSyntaxException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import retrofit2.Call;
 import retrofit2.Callback;
@@ -95,32 +97,41 @@ public class DeviceRepository {
         });
     }
 
-    public void sendRelayCommand(long id, int relay1Based, boolean on, ApiCallback<String> callback) {
+    public void sendRelayCommand(long id, int relay1Based, boolean on, ApiCallback<RelayCommandResult> callback) {
         apiService.sendRelayCommand(id, new com.freeutils.homeautomation.network.dto.RelayCommandRequest(relay1Based, on ? "ON" : "OFF"))
                 .enqueue(new Callback<ApiResponse<Object>>() {
                     @Override
                     public void onResponse(Call<ApiResponse<Object>> call, Response<ApiResponse<Object>> response) {
                         ApiResponse<Object> body = response.body();
-                        if (response.isSuccessful()) {
-                            if (body != null && body.isSuccess()) {
-                                callback.onSuccess(messageForCommandResult(body, "Command sent."));
-                            } else {
-                                callback.onError(messageFromBody(body, "Failed to send relay command."));
-                            }
+                        ApiResponse<Object> errorBody = null;
+                        RelayCommandResult result = toRelayResult(body);
+
+                        // 202/502 carry data in errorBody; backend has already persisted desired status.
+                        if (result == null && !response.isSuccessful()) {
+                            errorBody = parsedErrorBody(response);
+                            result = toRelayResult(errorBody);
+                        }
+
+                        // Any response carrying a valid 4-char status is authoritative locally,
+                        // even when delivery was unconfirmed (202) or failed (502).
+                        if (result != null && response.code() != 401 && response.code() != 403) {
+                            callback.onSuccess(result);
                             return;
                         }
-                        if (response.code() == 202 && body != null && sentFlag(body)) {
-                            // Command reached the device but was not acknowledged; status may still arrive.
-                            callback.onSuccess(body.getMessage() == null
-                                    ? "Command sent but not confirmed yet."
-                                    : body.getMessage());
+
+                        if (response.isSuccessful()) {
+                            callback.onError(messageFromBody(body, "Failed to send relay command."));
                             return;
+                        }
+                        if (errorBody == null) {
+                            errorBody = parsedErrorBody(response);
                         }
                         callback.onError(messageFromError(response, "Failed to send relay command."));
                     }
 
                     @Override
                     public void onFailure(Call<ApiResponse<Object>> call, Throwable t) {
+                        // No HTTP response: no authoritative status; caller should revert locally.
                         callback.onError(networkMessage(t));
                     }
                 });
@@ -196,6 +207,42 @@ public class DeviceRepository {
 
     private boolean asBool(Object value) {
         return Boolean.TRUE.equals(value) || "true".equalsIgnoreCase(String.valueOf(value));
+    }
+
+    /**
+     * Parse the relay-command response payload into a {@link RelayCommandResult}.
+     * Returns null when the payload carries no usable status (e.g. a plain
+     * error message without device data).
+     */
+    private RelayCommandResult toRelayResult(ApiResponse<Object> response) {
+        if (response == null) return null;
+        Object data = response.getData();
+        if (!(data instanceof Map)) return null;
+        Map<?, ?> map = (Map<?, ?>) data;
+        Object status = map.get("status");
+        if (!(status instanceof String)) return null;
+        String statusStr = String.valueOf(status);
+        if (!statusStr.matches("[01]{4}")) return null;
+        return new RelayCommandResult(
+                response.getMessage(),
+                statusStr,
+                asBool(map.get("deviceOnline")),
+                asBool(map.get("queued")),
+                asBool(map.get("sent")),
+                asBool(map.get("acknowledged")));
+    }
+
+    private ApiResponse<Object> parsedErrorBody(Response<?> response) {
+        if (response == null || response.errorBody() == null) return null;
+        try {
+            String errorJson = response.errorBody().string();
+            if (errorJson != null && !errorJson.trim().isEmpty()) {
+                return gson.fromJson(errorJson, ApiResponse.class);
+            }
+        } catch (IOException | JsonSyntaxException ignored) {
+            // Fall through to status-based/default message.
+        }
+        return null;
     }
 
     private String messageFromBody(ApiResponse<?> body, String fallback) {

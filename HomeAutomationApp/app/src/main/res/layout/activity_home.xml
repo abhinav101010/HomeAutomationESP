@@ -16,10 +16,10 @@
             android:id="@+id/toolbar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="?attr/colorPrimary"
+            android:background="?attr/colorSurface"
             app:navigationIconTint="?attr/colorOnPrimary"
-            app:title="@string/app_name"
-            app:titleTextColor="?attr/colorOnPrimary" />
+            app:title="@string/home"
+            app:titleTextColor="@color/text_primary" />
 
         <FrameLayout
             android:id="@+id/contentFrame"
