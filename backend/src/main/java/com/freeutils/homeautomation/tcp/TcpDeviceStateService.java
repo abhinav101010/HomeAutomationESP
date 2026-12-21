@@ -34,4 +34,17 @@ public class TcpDeviceStateService {
         }
         return true;
     }
+
+    @Transactional(readOnly = true)
+    public String getRelayStatus(String deviceId) {
+        if (deviceId == null || deviceId.isBlank()) {
+            return null;
+        }
+        Device device = deviceRepository.findByUniqueId(deviceId).orElse(null);
+        if (device == null) {
+            return null;
+        }
+        String status = device.getStatus();
+        return TcpProtocol.isValidRelayStatus(status) ? status : null;
+    }
 }

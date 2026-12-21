@@ -165,6 +165,17 @@ class TcpProtocolIntegrationTest {
         }
         void send(String json) { ch.writeAndFlush(json + "\n"); }
         String read(long ms) throws Exception { return lines.poll(ms, TimeUnit.MILLISECONDS); }
+        String readUntil(String contains, long ms) throws Exception {
+            long deadline = System.currentTimeMillis() + ms;
+            String last = null;
+            while (System.currentTimeMillis() < deadline) {
+                String line = lines.poll(100, TimeUnit.MILLISECONDS);
+                if (line == null) continue;
+                last = line;
+                if (line.contains(contains)) return line;
+            }
+            return last;
+        }
         void close() { if (ch!=null) ch.close().syncUninterruptibly(); group.shutdownGracefully(0,0,TimeUnit.MILLISECONDS); }
 
         void autoResponder(String deviceId) {
@@ -257,9 +268,9 @@ class TcpProtocolIntegrationTest {
         try {
             c.connect(port(), clientSslTrusted(), true);
             c.send("{\"type\":\"AUTH\",\"deviceId\":\"ESP8266-TEST1\",\"deviceKey\":\"good-key\"}");
-            assertTrue(c.read(3000).contains("\"success\":true"));
+            assertTrue(c.readUntil("AUTH_ACK", 3000).contains("\"success\":true"));
             c.send("{\"type\":\"HEARTBEAT\",\"deviceId\":\"ESP8266-TEST1\"}");
-            String resp = c.read(3000);
+            String resp = c.readUntil("HEARTBEAT_ACK", 3000);
             assertNotNull(resp);
             assertTrue(resp.contains("HEARTBEAT_ACK"));
         } finally { c.close(); }
@@ -271,9 +282,9 @@ class TcpProtocolIntegrationTest {
         try {
             c.connect(port(), clientSslTrusted(), true);
             c.send("{\"type\":\"AUTH\",\"deviceId\":\"ESP8266-TEST1\",\"deviceKey\":\"good-key\"}");
-            assertTrue(c.read(3000).contains("\"success\":true"));
+            assertTrue(c.readUntil("AUTH_ACK", 3000).contains("\"success\":true"));
             c.send("{\"type\":\"RELAY_STATUS\",\"deviceId\":\"ESP8266-TEST1\",\"relays\":\"1010\",\"messageId\":\"m-status\"}");
-            String resp = c.read(3000);
+            String resp = c.readUntil("COMMAND_ACK", 3000);
             assertNotNull(resp);
             assertTrue(resp.contains("COMMAND_ACK"));
             assertTrue(resp.contains("\"success\":true"));
@@ -421,9 +432,9 @@ class TcpProtocolIntegrationTest {
         try {
             c.connect(port(), clientSslTrusted(), true);
             c.send("{\"type\":\"AUTH\",\"deviceId\":\"ESP8266-TEST1\",\"deviceKey\":\"good-key\"}");
-            assertTrue(c.read(3000).contains("\"success\":true"));
+            assertTrue(c.readUntil("AUTH_ACK", 3000).contains("\"success\":true"));
             c.send("{\"type\":\"RELAY_STATUS\",\"deviceId\":\"ESP8266-OTHER\",\"relays\":\"1111\",\"messageId\":\"m2\"}");
-            String resp = c.read(3000);
+            String resp = c.readUntil("ERROR", 3000);
             assertNotNull(resp);
             assertTrue(resp.contains("ERROR") || resp.contains("mismatch"));
             verify(deviceRepository, never()).save(any());
@@ -433,7 +444,11 @@ class TcpProtocolIntegrationTest {
     private static boolean awaitLog(ListAppender<ILoggingEvent> appender, Predicate<String> predicate, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
-            boolean found = appender.list.stream()
+            List<ILoggingEvent> snapshot;
+            synchronized (appender.list) {
+                snapshot = List.copyOf(appender.list);
+            }
+            boolean found = snapshot.stream()
                     .map(ILoggingEvent::getFormattedMessage)
                     .anyMatch(predicate);
             if (found) {

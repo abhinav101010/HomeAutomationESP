@@ -51,6 +51,13 @@ public class TcpMessage {
         return m;
     }
 
+    public static TcpMessage syncStatus(String relays) {
+        TcpMessage m = new TcpMessage();
+        m.type = "SYNC_STATUS";
+        m.relays = relays;
+        return m;
+    }
+
     public static TcpMessage error(String reason) {
         TcpMessage m = new TcpMessage();
         m.type = "ERROR";

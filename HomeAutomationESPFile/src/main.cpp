@@ -27,7 +27,11 @@
 static const char *DEVICE_ID_PREFIX = "ESP8266-";
 
 // Backend base URL and config path.
+// API_HTTP_PORT: 0 = use scheme default (80 for http). Set to 8080 when the ESP must
+// reach the Spring Boot backend directly (no reverse proxy on port 80). The legacy .ino
+// appended :8080; production domain may be reverse-proxied on 80 -> 8080.
 static const char *API_BASE_URL = "http://homeautomationesp.freeutils.store";
+static const uint16_t API_HTTP_PORT = 0;
 static const char *API_CONFIG_PATH_PREFIX = "/api/esp/config/";
 
 // Bootstrap credential and fallback Wi-Fi credentials are in secrets.h (gitignored).
@@ -548,8 +552,13 @@ static bool ensureWifiConnected() {
 
 static String buildConfigUrl() {
   String url;
-  url.reserve(strlen(API_BASE_URL) + strlen(API_CONFIG_PATH_PREFIX) + deviceId.length() + 1);
+  const size_t portReserve = (API_HTTP_PORT > 0) ? 6 : 0; // ":" + up to 5 digits
+  url.reserve(strlen(API_BASE_URL) + portReserve + strlen(API_CONFIG_PATH_PREFIX) + deviceId.length() + 1);
   url = API_BASE_URL;
+  if (API_HTTP_PORT > 0) {
+    url += ':';
+    url += String(API_HTTP_PORT);
+  }
   url += API_CONFIG_PATH_PREFIX;
   url += deviceId;
   return url;
@@ -613,7 +622,7 @@ static bool parseConfigResponse(HTTPClient &http, String &newSsid, String &newPa
   return true;
 }
 
-static int performConfigRequest(const String &deviceKey, String &newSsid, String &newPassword,
+static int performConfigRequest(bool useDeviceKey, String &newSsid, String &newPassword,
                                 String &newStatus, String &newDeviceKey) {
   if (WiFi.status() != WL_CONNECTED) return CONFIG_FETCH_NETWORK_ERROR;
 
@@ -629,6 +638,8 @@ static int performConfigRequest(const String &deviceKey, String &newSsid, String
   String url = buildConfigUrl();
   logNetworkDiagnostics("config-request-begin");
   logHeapCheckpoint("config-request", "before-begin");
+  Serial.print(F("[INFO] Config auth mode: "));
+  Serial.println(useDeviceKey ? F("device-key") : F("bootstrap"));
   if (!http.begin(client, url)) {
     Serial.println(F("[ERROR] Could not start config request"));
     logHeapCheckpoint("config-request", "after-begin-failed");
@@ -641,12 +652,23 @@ static int performConfigRequest(const String &deviceKey, String &newSsid, String
   const char *headerKeys[] = {"Location"};
   http.collectHeaders(headerKeys, 1);
 
-  // Send the existing permanent device key over plain HTTP using the established
-  // header name. This avoids a separate HTTP-key provisioning system.
-  // Security tradeoff: credential is exposed on LAN HTTP traffic; never log it.
-  if (deviceKey.length() > 0) {
-    // Permanent HTTP device key for normal config polling (plain HTTP).
-    http.addHeader("X-ESP-Device-Key", deviceKey);
+  // Send auth over plain HTTP using the established header names.
+  // Security tradeoff: credentials are exposed on LAN HTTP traffic; never log values.
+  if (useDeviceKey) {
+    // Permanent HTTP device key for normal config polling.
+    if (savedDeviceKey.length() == 0) {
+      Serial.println(F("[WARN] Device key missing; cannot send device-key request"));
+      return CONFIG_FETCH_KEY_REJECTED;
+    }
+    http.addHeader("X-ESP-Device-Key", savedDeviceKey);
+  } else {
+    // Bootstrap rotates the key; the raw key is returned once and saved on success.
+    // ESP_BOOTSTRAP_KEY must match backend app.esp.bootstrap-key.
+    if (strlen(ESP_BOOTSTRAP_KEY) == 0) {
+      Serial.println(F("[WARN] Bootstrap key not configured; bootstrap request skipped"));
+      return CONFIG_FETCH_NETWORK_ERROR;
+    }
+    http.addHeader("X-ESP-Bootstrap-Key", ESP_BOOTSTRAP_KEY);
   }
 
   int code = http.GET();
@@ -687,18 +709,34 @@ static int performConfigRequest(const String &deviceKey, String &newSsid, String
 
 static int fetchDeviceConfig(String &newSsid, String &newPassword,
                              String &newStatus, String &newDeviceKey) {
-  // Normal config polling uses the existing permanent device key over plain HTTP.
-  // No separate HTTP key provisioning, no session token, no HTTPS, no TLS.
-  if (savedDeviceKey.length() == 0) {
-    Serial.println(F("[WARN] Device key not provisioned; config polling skipped"));
-    return CONFIG_FETCH_NETWORK_ERROR;
+  // Normal polling uses the issued device key and never rotates it.
+  // Bootstrap is used only when there is no usable key or the backend rejects the key.
+  // A rejected key must not be retried until a successful bootstrap rotates/saves a new one.
+  if (savedDeviceKey.length() > 0 && !deviceKeyRejected) {
+    int result = performConfigRequest(true, newSsid, newPassword, newStatus, newDeviceKey);
+    if (result == CONFIG_FETCH_OK) return result;
+    if (result == CONFIG_FETCH_KEY_REJECTED) {
+      deviceKeyRejected = true;
+      Serial.println(F("[WARN] Device key rejected; trying bootstrap recovery"));
+      // fall through to bootstrap
+    } else {
+      // Network/invalid-payload/device-unknown: do not fall back to bootstrap.
+      return result;
+    }
   }
 
-  int result = performConfigRequest(savedDeviceKey, newSsid, newPassword, newStatus, newDeviceKey);
-  if (result == CONFIG_FETCH_KEY_REJECTED) {
-    Serial.println(F("[WARN] Device key rejected by backend; config polling paused"));
+  if (savedDeviceKey.length() == 0) {
+    Serial.println(F("[INFO] Device key not provisioned; attempting bootstrap config fetch"));
+  } else {
+    Serial.println(F("[INFO] Attempting bootstrap config fetch"));
   }
-  return result;
+
+  // Bootstrap rotates the key server-side; the raw key is returned once and saved on success.
+  int bootstrapResult = performConfigRequest(false, newSsid, newPassword, newStatus, newDeviceKey);
+  if (bootstrapResult == CONFIG_FETCH_KEY_REJECTED) {
+    Serial.println(F("[WARN] Bootstrap key rejected by backend; check ESP_BOOTSTRAP_KEY/app.esp.bootstrap-key"));
+  }
+  return bootstrapResult;
 }
 
 static void processConfigResponse(const String &newSsid, const String &newPassword,
@@ -750,6 +788,8 @@ static void pollConfiguration() {
   int result = fetchDeviceConfig(newSsid, newPassword, newStatus, newDeviceKey);
 
   if (result == CONFIG_FETCH_OK) {
+    // A successful bootstrap response includes a new device key; processConfigResponse()
+    // persists it and clears deviceKeyRejected when newDeviceKey is present.
     processConfigResponse(newSsid, newPassword, newStatus, newDeviceKey);
   } else if (result == CONFIG_FETCH_INVALID_PAYLOAD) {
     Serial.println(F("[WARN] Ignoring invalid configuration payload"));
@@ -866,7 +906,22 @@ void loop() {
     tcpClient.setDeviceKey(savedDeviceKey);
     tcpClient.loop(WiFi.status() == WL_CONNECTED);
 
-    // After (re)authentication server-side status publish is marked dirty.
+    // Apply authoritative DB status pushed by backend after AUTH (offline catch-up).
+    // This takes precedence over publishing local status on reconnect.
+    String syncedStatus;
+    if (tcpClient.pollSyncStatus(syncedStatus)) {
+      if (isValidStatus(syncedStatus)) {
+        Serial.print(F("[TCP] Applying SYNC_STATUS: "));
+        Serial.println(syncedStatus);
+        applyDeviceStatus(syncedStatus);
+        lastPublishedStatus = lastStatus; // avoid immediate re-publish of synced state
+        tcpClient.clearStatusDirty();
+      } else {
+        Serial.println(F("[TCP] Ignoring invalid SYNC_STATUS"));
+      }
+    }
+
+    // Publish local status when explicitly marked dirty (e.g. local apply path needs reporting).
     if (tcpClient.isAuthenticated() && (tcpClient.statusDirty() || lastPublishedStatus != lastStatus)) {
       if (tcpClient.publishRelayStatus(lastStatus)) {
         lastPublishedStatus = lastStatus;
@@ -889,6 +944,7 @@ void loop() {
       tcpClient.publishCommandAck(cmd.commandId, published, published ? "" : "Status publish failed");
       if (published) {
         lastPublishedStatus = lastStatus;
+        tcpClient.clearStatusDirty();
       }
     }
   }
