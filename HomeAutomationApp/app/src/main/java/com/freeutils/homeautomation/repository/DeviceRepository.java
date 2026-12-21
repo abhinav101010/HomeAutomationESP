@@ -103,7 +103,7 @@ public class DeviceRepository {
                         ApiResponse<Object> body = response.body();
                         if (response.isSuccessful()) {
                             if (body != null && body.isSuccess()) {
-                                callback.onSuccess(body.getMessage());
+                                callback.onSuccess(messageForCommandResult(body, "Command sent."));
                             } else {
                                 callback.onError(messageFromBody(body, "Failed to send relay command."));
                             }
@@ -171,6 +171,31 @@ public class DeviceRepository {
             return Boolean.TRUE.equals(sent) || "true".equalsIgnoreCase(String.valueOf(sent));
         }
         return false;
+    }
+
+    private String messageForCommandResult(ApiResponse<Object> body, String fallback) {
+        Object data = body.getData();
+        if (data instanceof java.util.Map) {
+            java.util.Map<?, ?> map = (java.util.Map<?, ?>) data;
+            boolean queued = asBool(map.get("queued"));
+            boolean deviceOnline = asBool(map.get("deviceOnline"));
+            boolean sent = asBool(map.get("sent"));
+            boolean acknowledged = asBool(map.get("acknowledged"));
+            if (queued || !deviceOnline) {
+                return "Saved. Device offline — will sync when it reconnects.";
+            }
+            if (sent && acknowledged) {
+                return "Command sent to device.";
+            }
+            if (sent) {
+                return "Command sent but not confirmed yet.";
+            }
+        }
+        return messageFromBody(body, fallback);
+    }
+
+    private boolean asBool(Object value) {
+        return Boolean.TRUE.equals(value) || "true".equalsIgnoreCase(String.valueOf(value));
     }
 
     private String messageFromBody(ApiResponse<?> body, String fallback) {

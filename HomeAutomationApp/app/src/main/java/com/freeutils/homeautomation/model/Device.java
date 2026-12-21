@@ -9,6 +9,7 @@ public class Device implements Serializable {
     private String ssid;
     private String wifiPassword;
     private String status;
+    private boolean online; // computed live by backend (TCP authenticated session present)
 
     public Device() {
         this.status = "0000";
@@ -28,6 +29,7 @@ public class Device implements Serializable {
     public String getSsid() { return ssid; }
     public String getWifiPassword() { return wifiPassword; }
     public String getStatus() { return status == null ? "0000" : status; }
+    public boolean isOnline() { return online; }
 
 
 

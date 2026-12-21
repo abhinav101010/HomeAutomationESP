@@ -37,4 +37,6 @@
     <string name="switch_3">Switch 3</string>
     <string name="switch_4">Switch 4</string>
     <string name="edit">Edit</string>
+    <string name="device_online">Connected</string>
+    <string name="device_offline">Offline</string>
 </resources>

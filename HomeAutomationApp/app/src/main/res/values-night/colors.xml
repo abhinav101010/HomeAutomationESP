@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Higher-contrast status colors for dark theme. -->
+    <color name="status_online">#FF81C784</color>
+    <color name="status_offline">#FFB0BEC5</color>
+</resources>
