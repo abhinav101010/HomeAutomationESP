@@ -1,22 +1,22 @@
 #ifndef TCP_CLIENT_H
 #define TCP_CLIENT_H
 
+#include "tcp_config.h"
+#include <ArduinoJson.h>
 #include <ESP8266WiFi.h>
 #include <WiFiClientSecure.h>
-#include <ArduinoJson.h>
 #include <time.h>
-#include "tcp_config.h"
 
 struct TcpRelayCommand {
   bool hasCommand = false;
-  int relay = 0;       // 1-4
+  int relay = 0; // 1-4
   bool on = false;
   String commandId;
   String messageId;
 };
 
 class EspTcpClient {
- public:
+public:
   void begin(const String &deviceId, const String &deviceKey) {
     _deviceId = deviceId;
     _deviceKey = deviceKey;
@@ -31,11 +31,13 @@ class EspTcpClient {
       _resetConnection();
       return;
     }
-    if (_deviceKey.length() == 0) return; // wait for provisioned key
+    if (_deviceKey.length() == 0)
+      return; // wait for provisioned key
 
     const unsigned long now = millis();
     if (!_connected) {
-      if (now - _lastConnectAttemptMs < _reconnectDelayMs) return;
+      if (now - _lastConnectAttemptMs < _reconnectDelayMs)
+        return;
       _lastConnectAttemptMs = now;
       _attemptConnect();
       return;
@@ -51,7 +53,8 @@ class EspTcpClient {
     _readIncoming();
 
     if (_connected && !_authenticated) {
-      // wait for AUTH_ACK, timeout handled by server; also reconnect if too long
+      // wait for AUTH_ACK, timeout handled by server; also reconnect if too
+      // long
       if (now - _connectStartedMs > TCP_CONNECT_TIMEOUT_MS + 5000) {
         Serial.println(F("[TCP] AUTH timeout"));
         _resetConnection();
@@ -60,37 +63,45 @@ class EspTcpClient {
       return;
     }
 
-    if (_authenticated && (now - _lastHeartbeatMs >= TCP_HEARTBEAT_INTERVAL_MS)) {
+    if (_authenticated &&
+        (now - _lastHeartbeatMs >= TCP_HEARTBEAT_INTERVAL_MS)) {
       _sendHeartbeat();
       _lastHeartbeatMs = now;
     }
   }
 
   // Publishes relay status. Returns true if queued/sent.
-  bool publishRelayStatus(const String &status, const String &commandId = "", const String &messageId = "") {
-    if (!_authenticated || !_client->connected()) return false;
+  bool publishRelayStatus(const String &status, const String &commandId = "",
+                          const String &messageId = "") {
+    if (!_authenticated || !_client->connected())
+      return false;
     StaticJsonDocument<256> doc;
     doc["type"] = "RELAY_STATUS";
     doc["deviceId"] = _deviceId;
     doc["relays"] = status;
     String mid = messageId.length() ? messageId : _nextId("s");
     doc["messageId"] = mid;
-    if (commandId.length()) doc["commandId"] = commandId;
+    if (commandId.length())
+      doc["commandId"] = commandId;
     return _sendJson(doc);
   }
 
-  bool publishCommandAck(const String &commandId, bool success, const String &reason = "") {
-    if (!_authenticated || !_client->connected()) return false;
+  bool publishCommandAck(const String &commandId, bool success,
+                         const String &reason = "") {
+    if (!_authenticated || !_client->connected())
+      return false;
     StaticJsonDocument<256> doc;
     doc["type"] = "COMMAND_ACK";
     doc["commandId"] = commandId;
     doc["success"] = success;
-    if (reason.length()) doc["reason"] = reason;
+    if (reason.length())
+      doc["reason"] = reason;
     return _sendJson(doc);
   }
 
   bool pollCommand(TcpRelayCommand &out) {
-    if (!_pendingCommand.hasCommand) return false;
+    if (!_pendingCommand.hasCommand)
+      return false;
     out = _pendingCommand;
     _pendingCommand = TcpRelayCommand();
     return true;
@@ -100,7 +111,7 @@ class EspTcpClient {
   void clearStatusDirty() { _statusDirty = false; }
   bool statusDirty() const { return _statusDirty; }
 
- private:
+private:
   WiFiClient _plainClient;
   WiFiClientSecure _secureClient;
   Client *_client = &_plainClient;
@@ -130,15 +141,19 @@ class EspTcpClient {
   void _scheduleReconnect() {
     // Exponential backoff with jitter.
     unsigned long jitter = random(0, 1000);
-    _reconnectDelayMs = min((unsigned long)TCP_RECONNECT_MAX_MS, _reconnectDelayMs * 2 + jitter);
-    if (_reconnectDelayMs < TCP_RECONNECT_BASE_MS) _reconnectDelayMs = TCP_RECONNECT_BASE_MS;
+    _reconnectDelayMs = min((unsigned long)TCP_RECONNECT_MAX_MS,
+                            _reconnectDelayMs * 2 + jitter);
+    if (_reconnectDelayMs < TCP_RECONNECT_BASE_MS)
+      _reconnectDelayMs = TCP_RECONNECT_BASE_MS;
   }
 
   bool _ensureTime() {
     time_t now = time(nullptr);
-    if (now > 1700000000) return true; // already synced
+    if (now > 1700000000)
+      return true; // already synced
     configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-    Serial.println(F("[TCP] Waiting for NTP time (for TLS cert validation)..."));
+    Serial.println(
+        F("[TCP] Waiting for NTP time (for TLS cert validation)..."));
     unsigned long start = millis();
     while (millis() - start < 10000) {
       delay(250);
@@ -168,9 +183,10 @@ class EspTcpClient {
     _secureClient.setTimeout(TCP_CONNECT_TIMEOUT_MS / 1000);
     static BearSSL::X509List trustAnchor(TCP_TLS_ROOT_CA_PEM);
     _secureClient.setTrustAnchors(&trustAnchor);
-    _secureClient.setBufferSizes(512, 512);
-    // The installed ESP8266 core does not expose setHandshakeTimeout(); socket timeout
-    // and the loop-level AUTH/socket watchdogs bound the handshake instead.
+    _secureClient.setBufferSizes(6144, 512);
+    // The installed ESP8266 core does not expose setHandshakeTimeout(); socket
+    // timeout and the loop-level AUTH/socket watchdogs bound the handshake
+    // instead.
     _client = &_secureClient;
 #else
     _plainClient.stop();
@@ -179,6 +195,17 @@ class EspTcpClient {
 #endif
 
     if (!_client->connect(TCP_SERVER_HOST, TCP_SERVER_PORT)) {
+#if TCP_USE_TLS
+      static char tlsError[128] = {0};
+
+      int errorCode = _secureClient.getLastSSLError(tlsError, sizeof(tlsError));
+
+      Serial.printf("[TLS] Error code: %d\n", errorCode);
+      Serial.printf("[TLS] Error details: %s\n", tlsError);
+      Serial.printf("[TLS] Free heap: %u\n", ESP.getFreeHeap());
+      Serial.printf("[TLS] Max free block: %u\n", ESP.getMaxFreeBlockSize());
+#endif
+
       Serial.println(F("[TCP] Connect failed"));
       _scheduleReconnect();
       return;
@@ -210,7 +237,8 @@ class EspTcpClient {
   }
 
   bool _sendJson(const JsonDocument &doc) {
-    if (_client == nullptr || !_client->connected()) return false;
+    if (_client == nullptr || !_client->connected())
+      return false;
     String out;
     serializeJson(doc, out);
     if (out.length() > TCP_MAX_LINE_LENGTH) {
@@ -225,7 +253,8 @@ class EspTcpClient {
   void _readIncoming() {
     while (_client->connected() && _client->available() > 0) {
       char c = (char)_client->read();
-      if (c == '\r') continue;
+      if (c == '\r')
+        continue;
       if (c == '\n') {
         if (_lineBuf.length() > 0) {
           _handleLine(_lineBuf);
@@ -239,7 +268,8 @@ class EspTcpClient {
         // drain until newline
         while (_client->available() > 0) {
           char d = (char)_client->read();
-          if (d == '\n') break;
+          if (d == '\n')
+            break;
         }
         continue;
       }
@@ -285,7 +315,9 @@ class EspTcpClient {
       int relay = doc["relay"] | 0;
       const char *state = doc["state"] | "";
       const char *commandId = doc["commandId"] | "";
-      if (relay < 1 || relay > 4 || (strcmp(state, "ON") != 0 && strcmp(state, "OFF") != 0) || strlen(commandId) == 0) {
+      if (relay < 1 || relay > 4 ||
+          (strcmp(state, "ON") != 0 && strcmp(state, "OFF") != 0) ||
+          strlen(commandId) == 0) {
         publishCommandAck(String(commandId), false, "Invalid command");
         return;
       }
