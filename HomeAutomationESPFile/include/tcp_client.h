@@ -107,6 +107,16 @@ public:
     return true;
   }
 
+  // Returns true once when a full authoritative relay status sync arrives (e.g. after AUTH).
+  bool pollSyncStatus(String &status) {
+    if (!_pendingSyncStatus)
+      return false;
+    status = _syncStatus;
+    _pendingSyncStatus = false;
+    _syncStatus = "";
+    return true;
+  }
+
   void markStatusDirty() { _statusDirty = true; }
   void clearStatusDirty() { _statusDirty = false; }
   bool statusDirty() const { return _statusDirty; }
@@ -128,6 +138,8 @@ private:
   uint32_t _msgCounter = 0;
   String _lineBuf;
   TcpRelayCommand _pendingCommand;
+  bool _pendingSyncStatus = false;
+  String _syncStatus = "";
 
   void _resetConnection() {
     if (_connected) {
@@ -325,6 +337,24 @@ private:
       _pendingCommand.relay = relay;
       _pendingCommand.on = strcmp(state, "ON") == 0;
       _pendingCommand.commandId = String(commandId);
+      return;
+    }
+
+    // Full authoritative status pushed by backend after AUTH (offline catch-up).
+    if (strcmp(type, "SYNC_STATUS") == 0) {
+      const char *relays = doc["relays"] | "";
+      if (strlen(relays) != 4) {
+        Serial.println(F("[TCP] Invalid SYNC_STATUS payload"));
+        return;
+      }
+      for (int i = 0; i < 4; i++) {
+        if (relays[i] != '0' && relays[i] != '1') {
+          Serial.println(F("[TCP] Invalid SYNC_STATUS payload"));
+          return;
+        }
+      }
+      _syncStatus = String(relays);
+      _pendingSyncStatus = true;
       return;
     }
 

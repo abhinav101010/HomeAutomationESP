@@ -10,6 +10,7 @@ public final class TcpProtocol {
     public static final String COMMAND_ACK = "COMMAND_ACK";
     public static final String HEARTBEAT = "HEARTBEAT";
     public static final String HEARTBEAT_ACK = "HEARTBEAT_ACK";
+    public static final String SYNC_STATUS = "SYNC_STATUS";
     public static final String ERROR = "ERROR";
 
     public static boolean isValidRelayStatus(String status) {

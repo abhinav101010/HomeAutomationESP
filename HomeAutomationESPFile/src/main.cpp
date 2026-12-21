@@ -906,7 +906,22 @@ void loop() {
     tcpClient.setDeviceKey(savedDeviceKey);
     tcpClient.loop(WiFi.status() == WL_CONNECTED);
 
-    // After (re)authentication server-side status publish is marked dirty.
+    // Apply authoritative DB status pushed by backend after AUTH (offline catch-up).
+    // This takes precedence over publishing local status on reconnect.
+    String syncedStatus;
+    if (tcpClient.pollSyncStatus(syncedStatus)) {
+      if (isValidStatus(syncedStatus)) {
+        Serial.print(F("[TCP] Applying SYNC_STATUS: "));
+        Serial.println(syncedStatus);
+        applyDeviceStatus(syncedStatus);
+        lastPublishedStatus = lastStatus; // avoid immediate re-publish of synced state
+        tcpClient.clearStatusDirty();
+      } else {
+        Serial.println(F("[TCP] Ignoring invalid SYNC_STATUS"));
+      }
+    }
+
+    // Publish local status when explicitly marked dirty (e.g. local apply path needs reporting).
     if (tcpClient.isAuthenticated() && (tcpClient.statusDirty() || lastPublishedStatus != lastStatus)) {
       if (tcpClient.publishRelayStatus(lastStatus)) {
         lastPublishedStatus = lastStatus;
@@ -929,6 +944,7 @@ void loop() {
       tcpClient.publishCommandAck(cmd.commandId, published, published ? "" : "Status publish failed");
       if (published) {
         lastPublishedStatus = lastStatus;
+        tcpClient.clearStatusDirty();
       }
     }
   }

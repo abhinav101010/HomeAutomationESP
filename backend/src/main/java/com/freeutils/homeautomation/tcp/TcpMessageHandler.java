@@ -122,6 +122,7 @@ public class TcpMessageHandler extends SimpleChannelInboundHandler<TcpMessage> {
                     log.info("TCP session registered deviceId={} channel={} peer={}",
                             deviceId, ctx.channel().id(), remoteIp);
                     ctx.writeAndFlush(TcpMessage.authAck(true, deviceId, null));
+                    syncCurrentStatus(ctx, deviceId);
                 });
             });
         } catch (RejectedExecutionException rex) {
@@ -205,6 +206,37 @@ public class TcpMessageHandler extends SimpleChannelInboundHandler<TcpMessage> {
         String commandId = safe(msg.getCommandId());
         if (!commandId.isEmpty()) {
             commandService.completeAck(commandId, Boolean.TRUE.equals(msg.getSuccess()), sessionDeviceId);
+        }
+    }
+
+    /**
+     * Push authoritative DB relay status after every successful AUTH. Fire-and-forget:
+     * no ACK is required and no request is blocked on this sync.
+     */
+    private void syncCurrentStatus(ChannelHandlerContext ctx, String deviceId) {
+        try {
+            dbExecutor.submit(() -> {
+                String status;
+                try {
+                    status = deviceStateService.getRelayStatus(deviceId);
+                } catch (Exception e) {
+                    log.warn("TCP SYNC_STATUS lookup failed deviceId={} errType={}", deviceId, e.getClass().getSimpleName());
+                    return;
+                }
+                if (status == null) {
+                    log.warn("TCP SYNC_STATUS skipped deviceId={} reason=missing_or_invalid_status", deviceId);
+                    return;
+                }
+                final String syncStatus = status;
+                ctx.executor().execute(() -> {
+                    if (ctx.channel().isActive() && connectionManager.isCurrentSession(deviceId, ctx.channel())) {
+                        log.info("TCP SYNC_STATUS sent deviceId={} channel={} status={}", deviceId, ctx.channel().id(), syncStatus);
+                        ctx.writeAndFlush(TcpMessage.syncStatus(syncStatus));
+                    }
+                });
+            });
+        } catch (RejectedExecutionException rex) {
+            log.warn("TCP SYNC_STATUS skipped deviceId={} reason=server_busy", deviceId);
         }
     }
 
