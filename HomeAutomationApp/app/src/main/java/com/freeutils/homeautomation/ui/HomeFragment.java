@@ -109,22 +109,31 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
 
     @Override
     public void onToggle(Device device, int switchIndex, boolean isOn, DeviceAdapter.ToggleCallback callback) {
-        String newStatus = device.statusWithSwitch(switchIndex, isOn);
-        deviceRepository.updateStatus(device.getId(), newStatus, new ApiCallback<Device>() {
+        // Send relay command via backend -> Netty -> ESP. Do not mark state changed until device reports status.
+        deviceRepository.sendRelayCommand(device.getId(), switchIndex + 1, isOn, new ApiCallback<String>() {
             @Override
-            public void onSuccess(Device result) {
-                callback.onComplete(true, result.getStatus());
+            public void onSuccess(String result) {
+                if (isAdded()) {
+                    Toast.makeText(requireContext(),
+                            result == null ? "Command sent." : result,
+                            Toast.LENGTH_SHORT).show();
+                }
+                // Revert optimistic toggle; actual state will refresh from backend device status.
+                callback.onComplete(false, null);
+                loadDevices();
             }
 
             @Override
             public void onError(String message) {
                 if (isAdded()) {
-                    Toast.makeText(requireContext(), "Failed to update switch: " + message, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(requireContext(), "Failed to send command: " + message, Toast.LENGTH_LONG).show();
                 }
                 callback.onComplete(false, null);
                 if (isUnauthorized(message)) {
                     authRepository.logout();
                     navigateToLogin();
+                } else {
+                    loadDevices();
                 }
             }
         });
