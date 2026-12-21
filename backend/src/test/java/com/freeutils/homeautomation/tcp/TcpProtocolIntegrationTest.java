@@ -433,7 +433,11 @@ class TcpProtocolIntegrationTest {
     private static boolean awaitLog(ListAppender<ILoggingEvent> appender, Predicate<String> predicate, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
-            boolean found = appender.list.stream()
+            List<ILoggingEvent> snapshot;
+            synchronized (appender.list) {
+                snapshot = List.copyOf(appender.list);
+            }
+            boolean found = snapshot.stream()
                     .map(ILoggingEvent::getFormattedMessage)
                     .anyMatch(predicate);
             if (found) {
