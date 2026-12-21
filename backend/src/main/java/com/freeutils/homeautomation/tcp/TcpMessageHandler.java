@@ -52,6 +52,8 @@ public class TcpMessageHandler extends SimpleChannelInboundHandler<TcpMessage> {
             return;
         }
         String type = msg.getType().trim().toUpperCase();
+        log.info("TCP application message channel={} peer={} type={} deviceId={}",
+                ctx.channel().id(), remoteIp, msg.getType(), safe(msg.getDeviceId()));
         switch (type) {
             case TcpProtocol.AUTH -> handleAuth(ctx, msg);
             case TcpProtocol.HEARTBEAT -> handleHeartbeat(ctx);
@@ -74,7 +76,11 @@ public class TcpMessageHandler extends SimpleChannelInboundHandler<TcpMessage> {
         }
         final String deviceId = safe(msg.getDeviceId());
         final String deviceKey = msg.getDeviceKey(); // never log
+        log.info("TCP AUTH parsed channel={} peer={} deviceId={} credentialsPresent={}",
+                ctx.channel().id(), remoteIp, deviceId, deviceKey != null && !deviceKey.isBlank());
         if (deviceId.isEmpty() || deviceKey == null || deviceKey.isBlank()) {
+            log.warn("TCP AUTH rejected channel={} peer={} deviceId={} reason=missing_credentials",
+                    ctx.channel().id(), remoteIp, deviceId);
             writeAndClose(ctx, TcpMessage.authAck(false, deviceId, "Missing credentials"));
             return;
         }
@@ -84,15 +90,19 @@ public class TcpMessageHandler extends SimpleChannelInboundHandler<TcpMessage> {
                 try {
                     ok = authenticationService.authenticate(deviceId, deviceKey);
                 } catch (Exception e) {
-                    log.warn("TCP auth error deviceId={} err={}", deviceId, e.toString());
+                    log.warn("TCP auth error deviceId={} channel={} errType={}", deviceId, ctx.channel().id(),
+                            e.getClass().getSimpleName());
                     ok = false;
                 }
                 boolean finalOk = ok;
                 ctx.executor().execute(() -> {
                     if (!ctx.channel().isActive()) return;
                     if (!finalOk) {
+                        log.warn("TCP AUTH failed deviceId={} channel={} reason=authentication_failed",
+                                deviceId, ctx.channel().id());
                         if (rateLimiter != null && !rateLimiter.allowAuthFailure(remoteIp)) {
-                            log.warn("TCP auth failure rate limit exceeded ip={} deviceId={}", remoteIp, deviceId);
+                            log.warn("TCP auth failure rate limit exceeded ip={} deviceId={} channel={}",
+                                    remoteIp, deviceId, ctx.channel().id());
                             ctx.close();
                             return;
                         }
@@ -102,14 +112,21 @@ public class TcpMessageHandler extends SimpleChannelInboundHandler<TcpMessage> {
                     // prevent duplicate auth race: only first successful auth binds
                     String existing = sessionDeviceId(ctx);
                     if (existing != null && !existing.equals(deviceId)) {
+                        log.warn("TCP AUTH rejected deviceId={} channel={} reason=session_already_bound",
+                                deviceId, ctx.channel().id());
                         writeAndClose(ctx, TcpMessage.authAck(false, deviceId, "Session already bound"));
                         return;
                     }
                     connectionManager.registerAuthenticated(deviceId, ctx.channel());
+                    log.info("TCP AUTH succeeded deviceId={} channel={} peer={}", deviceId, ctx.channel().id(), remoteIp);
+                    log.info("TCP session registered deviceId={} channel={} peer={}",
+                            deviceId, ctx.channel().id(), remoteIp);
                     ctx.writeAndFlush(TcpMessage.authAck(true, deviceId, null));
                 });
             });
         } catch (RejectedExecutionException rex) {
+            log.warn("TCP AUTH rejected deviceId={} channel={} reason=server_busy",
+                    deviceId, ctx.channel().id());
             writeAndClose(ctx, TcpMessage.authAck(false, deviceId, "Server busy"));
         }
     }

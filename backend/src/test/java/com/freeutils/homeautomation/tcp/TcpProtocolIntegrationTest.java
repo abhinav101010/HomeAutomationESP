@@ -24,7 +24,12 @@ import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.junit.jupiter.api.*;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 import java.io.File;
 import java.math.BigInteger;
@@ -36,7 +41,9 @@ import java.security.KeyPairGenerator;
 import java.security.cert.X509Certificate;
 import java.util.Base64;
 import java.util.Date;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.Predicate;
 import java.util.concurrent.*;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -275,6 +282,78 @@ class TcpProtocolIntegrationTest {
     }
 
     @Test
+    void logsFullConnectionLifecycleWithoutCredentials() throws Exception {
+        Logger tlsLogger = (Logger) LoggerFactory.getLogger(TcpChannelInitializer.class);
+        Logger handlerLogger = (Logger) LoggerFactory.getLogger(TcpMessageHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        tlsLogger.addAppender(appender);
+        handlerLogger.addAppender(appender);
+
+        TestClient c = new TestClient();
+        try {
+            c.connect(port(), clientSslTrusted(), true);
+            c.send("{\"type\":\"AUTH\",\"deviceId\":\"ESP8266-TEST1\",\"deviceKey\":\"good-key\"}");
+            String resp = c.read(3000);
+            assertNotNull(resp);
+            assertTrue(resp.contains("\"success\":true"));
+
+            c.close();
+            assertTrue(awaitLog(appender, m -> m.contains("TCP connection closed")
+                    && m.contains("authenticated=true"), 3000),
+                    "expected authenticated close log");
+            List<String> messages = appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertTrue(messages.stream().anyMatch(m -> m.contains("TCP connection accepted") && m.contains("tls=true")));
+            assertTrue(messages.stream().anyMatch(m -> m.contains("TLS handshake completed")));
+            assertTrue(messages.stream().anyMatch(m -> m.contains("TCP AUTH parsed")
+                    && m.contains("credentialsPresent=true")));
+            assertTrue(messages.stream().anyMatch(m -> m.contains("TCP AUTH succeeded")));
+            assertTrue(messages.stream().anyMatch(m -> m.contains("TCP session registered")));
+            assertTrue(messages.stream().anyMatch(m -> m.contains("TCP connection closed")
+                    && m.contains("authenticated=true")));
+            assertTrue(messages.stream().noneMatch(m -> m.contains("good-key")),
+                    "device key must never be logged");
+        } finally {
+            tlsLogger.detachAppender(appender);
+            handlerLogger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    void logsAuthFailureAndCloseWithoutCredentials() throws Exception {
+        Logger tlsLogger = (Logger) LoggerFactory.getLogger(TcpChannelInitializer.class);
+        Logger handlerLogger = (Logger) LoggerFactory.getLogger(TcpMessageHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        tlsLogger.addAppender(appender);
+        handlerLogger.addAppender(appender);
+
+        TestClient c = new TestClient();
+        try {
+            c.connect(port(), clientSslTrusted(), true);
+            c.send("{\"type\":\"AUTH\",\"deviceId\":\"ESP8266-TEST1\",\"deviceKey\":\"bad-key\"}");
+            String resp = c.read(3000);
+            assertNotNull(resp);
+            assertTrue(resp.contains("\"success\":false"));
+
+            c.close();
+            assertTrue(awaitLog(appender, m -> m.contains("TCP connection closed")
+                    && m.contains("authenticated=false"), 3000),
+                    "expected unauthenticated close log");
+            List<String> messages = appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertTrue(messages.stream().anyMatch(m -> m.contains("TCP AUTH failed")
+                    && m.contains("reason=authentication_failed")));
+            assertTrue(messages.stream().anyMatch(m -> m.contains("TCP connection closed")
+                    && m.contains("authenticated=false")));
+            assertTrue(messages.stream().noneMatch(m -> m.contains("bad-key")),
+                    "device key must never be logged");
+        } finally {
+            tlsLogger.detachAppender(appender);
+            handlerLogger.detachAppender(appender);
+        }
+    }
+
+    @Test
     void malformedJsonClosesConnection() throws Exception {
         TestClient c = new TestClient();
         try {
@@ -349,5 +428,24 @@ class TcpProtocolIntegrationTest {
             assertTrue(resp.contains("ERROR") || resp.contains("mismatch"));
             verify(deviceRepository, never()).save(any());
         } finally { c.close(); }
+    }
+
+    private static boolean awaitLog(ListAppender<ILoggingEvent> appender, Predicate<String> predicate, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            boolean found = appender.list.stream()
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(predicate);
+            if (found) {
+                return true;
+            }
+            try {
+                Thread.sleep(50L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
     }
 }

@@ -22,8 +22,51 @@
 3. For a real ESP test, use a cert chain trusted by ISRG Root X1 on the real domain name (production domain), not a self-signed cert.
 4. For local-only plain TCP debugging, set `TCP_TLS_ENABLED=false` on backend and compile ESP with `-DTCP_USE_TLS=0`.
 
-## Load simulator (not production)
-Run:
-`cd backend && ./gradlew -q classes && java -cp build/classes/java/main:build/resources/main com.freeutils.homeautomation.tcp.sim.TcpDeviceSimulator --host=127.0.0.1 --port=8888 --clients=100 --rampMs=2000 --durationSec=60 --tls=false --deviceKey=<test-key>`
+## Load/functional simulator (not production)
 
-Do not claim 100k support without measured results.
+The simulator validates the server certificate by default (JVM default trust store) and verifies the
+hostname/SAN. For a private/test CA or a self-signed test certificate, pass `--caFile`. Use
+`--deviceKeyFile` instead of `--deviceKey` to keep the key out of shell history/process listings.
+`--deviceId` sets the test device ID (multi-client runs append `-<index>`). `--functional` (or
+`--durationSec=0`) runs AUTH -> HEARTBEAT -> RELAY_STATUS -> COMMAND_ACK and exits; otherwise it
+stays connected and heartbeats for `--durationSec`. It exits 0 only when every client completes all
+stages, 1 when any client fails, and 2 on usage/startup errors.
+
+Example (local test CA, one device, full protocol exchange):
+
+```
+cd backend && ./gradlew -q classes && java -cp build/classes/java/main:build/resources/main \
+  com.freeutils.homeautomation.tcp.sim.TcpDeviceSimulator \
+  --host=localhost --port=8888 --tls=true \
+  --caFile=/absolute/path/test-ca.pem \
+  --deviceId=<test-device-id> --deviceKeyFile=/absolute/path/test-key.txt \
+  --functional=true
+```
+
+Load example:
+
+```
+java -cp build/classes/java/main:build/resources/main \
+  com.freeutils.homeautomation.tcp.sim.TcpDeviceSimulator \
+  --host=127.0.0.1 --port=8888 --clients=100 --rampMs=2000 --durationSec=60 \
+  --tls=true --caFile=/absolute/path/test-ca.pem \
+  --deviceId=<test-device-id> --deviceKeyFile=/absolute/path/test-key.txt
+```
+
+`--trustAll` is local-only and disables certificate chain validation (hostname verification still
+applies); never use it against production. Do not claim 100k support without measured results.
+
+## Certificate compatibility (ESP8266 BearSSL)
+
+The production chain captured for this domain is ECDSA P-384 throughout. ESP8266 core
+3.30102.0's BearSSL default EC implementation only supports P-256 (and Curve25519); P-384/P-521
+arithmetic is not linked in. OpenSSL/Java can process P-384, but the ESP cannot. This is a
+certificate compatibility blocker, not a Netty/TLS-version defect: BearSSL supports TLS 1.2, and
+the failure is not a version/cipher alert.
+
+The backend logs a WARN at startup if the configured TCP chain contains a non-P-256 EC key (or a
+non-RSA/non-EC key), only a leaf without intermediates, or a non-leaf-first chain. It does not
+change TLS behavior or fail startup. Remediation requires reissuing the TCP certificate as ECDSA
+P-256 (`secp256r1`) or RSA 2048 with the full chain, pointing `TCP_CERT_PATH`/`TCP_KEY_PATH` at
+the new files, restarting, and verifying the leaf curve/chain before any ESP flash. No production
+certificate replacement or deploy has been performed.

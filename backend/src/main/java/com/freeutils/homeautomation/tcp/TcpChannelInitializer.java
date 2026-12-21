@@ -6,7 +6,10 @@ import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.LineBasedFrameDecoder;
 import io.netty.handler.codec.string.StringDecoder;
 import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.timeout.IdleStateHandler;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
@@ -15,6 +18,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.net.InetSocketAddress;
 
 public class TcpChannelInitializer extends ChannelInitializer<SocketChannel> {
+    private static final Logger log = LoggerFactory.getLogger(TcpChannelInitializer.class);
+
     private final DeviceConnectionManager connectionManager;
     private final TcpAuthenticationService authenticationService;
     private final TcpDeviceStateService deviceStateService;
@@ -60,12 +65,6 @@ public class TcpChannelInitializer extends ChannelInitializer<SocketChannel> {
 
     @Override
     protected void initChannel(SocketChannel ch) {
-        int now = activeConnections.incrementAndGet();
-        ch.closeFuture().addListener(f -> activeConnections.decrementAndGet());
-        if (maxConnections > 0 && now > maxConnections) {
-            ch.close();
-            return;
-        }
         String ip = "unknown";
         if (ch.remoteAddress() instanceof InetSocketAddress) {
             InetSocketAddress a = (InetSocketAddress) ch.remoteAddress();
@@ -73,15 +72,47 @@ public class TcpChannelInitializer extends ChannelInitializer<SocketChannel> {
                 ip = a.getAddress().getHostAddress();
             }
         }
-        if (rateLimiter != null && !rateLimiter.allowConnection(ip)) {
+        int now = activeConnections.incrementAndGet();
+        ch.closeFuture().addListener(f -> activeConnections.decrementAndGet());
+        if (maxConnections > 0 && now > maxConnections) {
+            log.warn("TCP connection rejected: maxConnections={} channel={} peer={}", maxConnections, ch.id(), ip);
             ch.close();
             return;
         }
+        if (rateLimiter != null && !rateLimiter.allowConnection(ip)) {
+            log.warn("TCP connection rejected: per-IP connection rate limit ip={} channel={}", ip, ch.id());
+            ch.close();
+            return;
+        }
+
+        log.info("TCP connection accepted channel={} peer={} tls={}", ch.id(), ip, sslContext != null);
+        final String peerIp = ip;
+        final boolean tls = sslContext != null;
+        final io.netty.channel.Channel channel = ch;
+        channel.closeFuture().addListener(f -> {
+            String cause = f.cause() == null ? "normal" : f.cause().getClass().getSimpleName() + ": " + f.cause().getMessage();
+            log.info("TCP connection closed channel={} peer={} tls={} authenticated={} cause={}",
+                    channel.id(), peerIp, tls,
+                    Boolean.TRUE.equals(channel.attr(DeviceConnectionManager.AUTHENTICATED_ATTR).get()), cause);
+        });
 
         // TLS must be first so handshake completes before any application JSON is processed.
         if (sslContext != null) {
             io.netty.handler.ssl.SslHandler sslHandler = sslContext.newHandler(ch.alloc());
             sslHandler.setHandshakeTimeout(authTimeoutSeconds, TimeUnit.SECONDS);
+            log.info("TLS handshake started channel={} peer={}", ch.id(), ip);
+            sslHandler.handshakeFuture().addListener(f -> {
+                if (f.isSuccess()) {
+                    log.info("TLS handshake completed channel={} peer={} cipher={}",
+                            ch.id(), peerIp, sslHandler.engine().getSession().getCipherSuite());
+                } else {
+                    Throwable cause = f.cause();
+                    log.warn("TLS handshake failed channel={} peer={} errType={} err={}",
+                            ch.id(), peerIp,
+                            cause == null ? "unknown" : cause.getClass().getSimpleName(),
+                            cause == null ? "unknown" : cause.getMessage());
+                }
+            });
             ch.pipeline().addLast("ssl", sslHandler);
         }
 
