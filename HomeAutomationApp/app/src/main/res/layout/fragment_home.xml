@@ -1,21 +1,81 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/colorSurface">
+    android:background="?attr/colorBackground">
 
-    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-        android:id="@+id/swipeRefresh"
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="match_parent">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/recyclerDevices"
+        <!-- Compact dashboard header -->
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:padding="12dp" />
-    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingTop="@dimen/header_padding_vertical"
+            android:paddingBottom="@dimen/header_padding_vertical"
+            android:paddingStart="@dimen/header_padding_horizontal"
+            android:paddingEnd="@dimen/header_padding_horizontal">
+
+            <TextView
+                android:id="@+id/textDashboardTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/home_dashboard"
+                android:textSize="@dimen/text_dashboard_title"
+                android:textStyle="bold"
+                android:textColor="@color/text_primary" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipTotalDevices"
+                    style="@style/Widget.MaterialComponents.Chip.Action"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="12dp"
+                    android:text="0 devices"
+                    android:textColor="@color/text_primary"
+                    android:textSize="@dimen/text_stat_value"
+                    app:chipBackgroundColor="@color/chip_bg"
+                    app:chipCornerRadius="@dimen/stat_chip_corner_radius" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipConnectedDevices"
+                    style="@style/Widget.MaterialComponents.Chip.Action"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="0 connected"
+                    android:textColor="@color/text_primary"
+                    android:textSize="@dimen/text_stat_value"
+                    app:chipBackgroundColor="@color/chip_bg"
+                    app:chipCornerRadius="@dimen/stat_chip_corner_radius" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Device list -->
+        <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+            android:id="@+id/swipeRefresh"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/recyclerDevices"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:padding="@dimen/screen_padding" />
+
+        </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+    </LinearLayout>
 
     <TextView
         android:id="@+id/textEmpty"
@@ -25,7 +85,8 @@
         android:gravity="center"
         android:padding="24dp"
         android:text="@string/no_devices"
-        android:textSize="16sp"
+        android:textSize="@dimen/text_empty"
+        android:textColor="@color/text_secondary"
         android:visibility="gone" />
 
     <ProgressBar
@@ -33,6 +94,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
+        android:indeterminateTint="@color/primary"
         android:visibility="gone" />
 
 </FrameLayout>

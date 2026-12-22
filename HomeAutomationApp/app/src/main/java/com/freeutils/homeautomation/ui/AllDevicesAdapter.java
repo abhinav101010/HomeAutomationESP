@@ -7,6 +7,7 @@ import android.widget.ImageButton;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.freeutils.homeautomation.R;
@@ -59,18 +60,26 @@ public class AllDevicesAdapter extends RecyclerView.Adapter<AllDevicesAdapter.De
 
     static class DeviceViewHolder extends RecyclerView.ViewHolder {
         final TextView name;
+        final TextView onlineStatus;
+        final View onlineDot;
         final ImageButton editButton;
         final ImageButton deleteButton;
 
         DeviceViewHolder(@NonNull View itemView) {
             super(itemView);
             name = itemView.findViewById(R.id.textAllDeviceName);
+            onlineStatus = itemView.findViewById(R.id.textOnlineStatus);
+            onlineDot = itemView.findViewById(R.id.viewOnlineDot);
             editButton = itemView.findViewById(R.id.btnEditDevice);
             deleteButton = itemView.findViewById(R.id.btnDeleteDevice);
         }
 
         void bind(Device device) {
             name.setText(device.getName());
+            onlineStatus.setText(device.isOnline() ? R.string.device_online : R.string.device_offline);
+            int colorRes = device.isOnline() ? R.color.status_online : R.color.status_offline;
+            onlineDot.setBackgroundTintList(ContextCompat.getColorStateList(itemView.getContext(), colorRes));
+            onlineStatus.setTextColor(ContextCompat.getColorStateList(itemView.getContext(), colorRes));
             editButton.setOnClickListener(v -> listenerRef().onEdit(device));
             deleteButton.setOnClickListener(v -> listenerRef().onDelete(device));
         }

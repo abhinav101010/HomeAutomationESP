@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark theme: premium dark canvas with elevated dark cards. -->
+    <color name="bg_main">#FF101114</color>
+    <color name="bg_card">#FF1C1E24</color>
+    <color name="bg_elevated">#FF252832</color>
+
+    <!-- Primary brand (violet). -->
+    <color name="primary">#FFA78BFA</color>
+    <color name="primary_variant">#FF8B5CF6</color>
+    <color name="on_primary">#FF101114</color>
+
+    <!-- Text. -->
+    <color name="text_primary">#FFF5F5F7</color>
+    <color name="text_secondary">#FFA1A1AA</color>
+    <color name="text_disabled">#FF52525B</color>
+
+    <!-- Status. -->
+    <color name="status_online">#FF4ADE80</color>
+    <color name="status_offline">#FFF87171</color>
+
+    <!-- Chip background and dividers. -->
+    <color name="chip_bg">#FF252832</color>
+    <color name="divider">#FF2E3038</color>
+
+    <!-- Switch colors per state. -->
+    <color name="switch_track_off">#FF52525B</color>
+    <color name="switch_track_on">@color/primary</color>
+    <color name="switch_thumb_off">#FF37373F</color>
+    <color name="switch_thumb_on">@color/primary</color>
+
+    <!-- Semantic aliases consumed by layouts and the theme. -->
+    <color name="colorBackground">@color/bg_main</color>
+    <color name="colorSurface">@color/bg_card</color>
+    <color name="colorSurfaceVariant">@color/bg_elevated</color>
+    <color name="colorOnBackground">@color/text_primary</color>
+    <color name="colorOnSurface">@color/text_primary</color>
+    <color name="colorOnSurfaceVariant">@color/text_secondary</color>
+    <color name="colorOutline">@color/divider</color>
+    <color name="colorSecondaryText">@color/text_secondary</color>
+    <color name="colorDivider">@color/divider</color>
+    <color name="colorSuccess">@color/status_online</color>
+    <color name="colorError">@color/status_offline</color>
+    <color name="colorSwitchTrack">@color/switch_track_on</color>
+    <color name="colorSwitchThumb">@color/switch_thumb_on</color>
+
+    <!-- Legacy names kept for backward compatibility. -->
+    <color name="purple_200">@color/primary</color>
+    <color name="purple_500">@color/primary</color>
+    <color name="purple_700">@color/primary_variant</color>
+    <color name="teal_200">@color/primary</color>
+    <color name="teal_700">@color/primary_variant</color>
+    <color name="black">#FF101114</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

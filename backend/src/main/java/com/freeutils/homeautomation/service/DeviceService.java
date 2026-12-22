@@ -12,6 +12,7 @@ import com.freeutils.homeautomation.exception.ConflictException;
 import com.freeutils.homeautomation.exception.ResourceNotFoundException;
 import com.freeutils.homeautomation.repository.DeviceRepository;
 import com.freeutils.homeautomation.repository.UserRepository;
+import com.freeutils.homeautomation.tcp.DeviceConnectionManager;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -24,10 +25,13 @@ public class DeviceService {
 
     private final DeviceRepository deviceRepository;
     private final UserRepository userRepository;
+    private final DeviceConnectionManager connectionManager;
 
-    public DeviceService(DeviceRepository deviceRepository, UserRepository userRepository) {
+    public DeviceService(DeviceRepository deviceRepository, UserRepository userRepository,
+                         DeviceConnectionManager connectionManager) {
         this.deviceRepository = deviceRepository;
         this.userRepository = userRepository;
+        this.connectionManager = connectionManager;
     }
 
     @Transactional
@@ -66,7 +70,8 @@ public class DeviceService {
         Device device = deviceRepository.findByIdAndOwnerId(deviceId, ownerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Device not found"));
         return new DeviceDetailResponse(device.getId(), device.getName(), device.getUniqueId(),
-                device.getSsid(), device.getWifiPassword(), device.getStatus());
+                device.getSsid(), device.getWifiPassword(), device.getStatus(),
+                connectionManager.isDeviceOnline(device.getUniqueId()));
     }
 
     @Transactional
@@ -116,8 +121,10 @@ public class DeviceService {
 
     private DeviceResponse toResponse(Device device) {
         // Wi-Fi password is included only in authenticated owner-scoped responses.
+        // "online" is computed live from the TCP connection manager (not persisted).
         return new DeviceResponse(device.getId(), device.getName(), device.getUniqueId(), device.getSsid(),
-                device.getWifiPassword(), device.getStatus());
+                device.getWifiPassword(), device.getStatus(),
+                connectionManager.isDeviceOnline(device.getUniqueId()));
     }
 
     private String appendDeviceId(String devices, Long deviceId) {
