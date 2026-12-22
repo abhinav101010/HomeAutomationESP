@@ -12,6 +12,7 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
+import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -64,6 +65,8 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
         emptyView = view.findViewById(R.id.textEmpty);
         progress = view.findViewById(R.id.progress);
         swipeRefresh = view.findViewById(R.id.swipeRefresh);
+        swipeRefresh.setColorSchemeColors(
+                ContextCompat.getColor(requireContext(), R.color.primary));
         chipTotalDevices = view.findViewById(R.id.chipTotalDevices);
         chipConnectedDevices = view.findViewById(R.id.chipConnectedDevices);
 

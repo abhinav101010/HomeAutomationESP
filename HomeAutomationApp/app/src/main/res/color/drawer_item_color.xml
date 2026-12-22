@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Selected item: primary accent. -->
     <item android:color="?attr/colorPrimary" android:state_checked="true" />
-    <item android:color="?attr/colorControlNormal" />
+    <!-- Unchecked items: on-surface text, which is dark in light mode and
+         light in dark mode. Do not use colorControlNormal here: it maps to
+         text_disabled, which is too dark on the dark surface. -->
+    <item android:color="?attr/colorOnSurface" />
 </selector>

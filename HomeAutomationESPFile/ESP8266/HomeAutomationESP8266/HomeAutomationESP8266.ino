@@ -40,9 +40,7 @@ static const uint8_t RELAY_OFF_LEVEL = HIGH;
 
 // Timing (milliseconds).
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 20000;
-static const unsigned long WIFI_RECONNECT_TIMEOUT_MS = 20000;
 static const unsigned long WIFI_RETRY_DELAY_MS = 5000;
-static const uint8_t WIFI_MAX_RECONNECT_FAILURES = 3;
 static const unsigned long HTTP_REQUEST_TIMEOUT_MS = 10000;
 static const unsigned long POLL_INTERVAL_MS = 10000;
 
@@ -85,7 +83,9 @@ static bool fsMounted = false;
 static bool configFetchPending = true;
 static unsigned long lastPollMs = 0;
 static unsigned long lastWifiAttemptMs = 0;
-static uint8_t reconnectFailures = 0;
+static WifiTarget wifiNextTarget = WIFI_TARGET_SAVED;
+static uint8_t wifiAttemptsInCycle = 0;
+static unsigned long wifiConsecutiveFailedCycles = 0;
 static uint8_t activeWifiTarget = WIFI_TARGET_SAVED;
 static bool deviceKeyRejected = false;
 
@@ -404,8 +404,61 @@ static bool saveConfig(const String &ssid, const String &password,
   return true;
 }
 
+static bool wifiTargetConfigured(WifiTarget target) {
+  if (target == WIFI_TARGET_SAVED)
+    return savedSsid.length() > 0 && savedPassword.length() > 0;
+  return FALLBACK_WIFI_SSID[0] != '\0' && FALLBACK_WIFI_PASSWORD[0] != '\0';
+}
+
+static int wifiConfiguredTargetCount() {
+  int count = 0;
+  if (wifiTargetConfigured(WIFI_TARGET_SAVED)) count++;
+  if (wifiTargetConfigured(WIFI_TARGET_FALLBACK)) count++;
+  return count;
+}
+
+static const char *wifiTargetName(WifiTarget target) {
+  return (target == WIFI_TARGET_SAVED) ? "saved" : "fallback";
+}
+
+static const char *wifiTargetSsid(WifiTarget target) {
+  return (target == WIFI_TARGET_SAVED) ? savedSsid.c_str() : FALLBACK_WIFI_SSID;
+}
+
+static const char *wifiTargetPassword(WifiTarget target) {
+  return (target == WIFI_TARGET_SAVED) ? savedPassword.c_str()
+                                      : FALLBACK_WIFI_PASSWORD;
+}
+
+/**
+ * Consumes the next target in the fixed saved -> fallback -> saved... cycle
+ * and advances the cycle. Unconfigured targets are skipped; if only one
+ * target is configured it keeps returning that one. Returns false when
+ * neither target is configured.
+ */
+static bool takeNextWifiTarget(WifiTarget *target) {
+  const bool savedOk = wifiTargetConfigured(WIFI_TARGET_SAVED);
+  const bool fallbackOk = wifiTargetConfigured(WIFI_TARGET_FALLBACK);
+
+  if (savedOk && fallbackOk) {
+    *target = wifiNextTarget;
+    wifiNextTarget = (wifiNextTarget == WIFI_TARGET_SAVED) ? WIFI_TARGET_FALLBACK
+                                                          : WIFI_TARGET_SAVED;
+    return true;
+  }
+  if (savedOk) {
+    *target = WIFI_TARGET_SAVED; // only configured; retry it
+    return true;
+  }
+  if (fallbackOk) {
+    *target = WIFI_TARGET_FALLBACK; // only configured; retry it
+    return true;
+  }
+  return false;
+}
+
 static bool connectToWifi(const char *ssid, const char *password,
-                          unsigned long timeoutMs, uint8_t target) {
+                          unsigned long timeoutMs, WifiTarget target) {
   if (ssid == nullptr || strlen(ssid) == 0) return false;
 
   Serial.print(F("[INFO] Connecting to Wi-Fi SSID: "));
@@ -456,11 +509,17 @@ static bool connectToWifi(const char *ssid, const char *password,
 
   if (WiFi.status() == WL_CONNECTED) {
     activeWifiTarget = target;
-    reconnectFailures = 0;
+    // A successful connection starts a fresh cycle at the saved network.
+    wifiNextTarget = WIFI_TARGET_SAVED;
+    wifiAttemptsInCycle = 0;
+    wifiConsecutiveFailedCycles = 0;
     lastWifiAttemptMs = millis();
     configFetchPending = true; // immediate fetch, especially after fallback recovery
-    Serial.print(F("[INFO] Wi-Fi connected. SSID: "));
-    Serial.println(WiFi.SSID());
+    Serial.print(F("[INFO] Wi-Fi connected via "));
+    Serial.print(wifiTargetName(target));
+    Serial.print(F(" (SSID: "));
+    Serial.print(WiFi.SSID());
+    Serial.println(F(")"));
     Serial.print(F("[INFO] IP address: "));
     Serial.println(WiFi.localIP().toString());
     Serial.print(F("[INFO] RSSI (dBm): "));
@@ -478,31 +537,43 @@ static bool ensureWifiConnected() {
   if (WiFi.status() == WL_CONNECTED) return true;
   if (millis() - lastWifiAttemptMs < WIFI_RETRY_DELAY_MS) return false;
 
+  WifiTarget target;
+  if (!takeNextWifiTarget(&target)) {
+    // Throttle the "nothing configured" warning with the normal retry delay.
+    lastWifiAttemptMs = millis();
+    Serial.println(
+        F("[WARN] No Wi-Fi network configured (saved and fallback are both empty)"));
+    return false;
+  }
+
+  Serial.print(F("[INFO] Wi-Fi not connected; attempting "));
+  Serial.print(wifiTargetName(target));
+  Serial.print(F(" Wi-Fi (SSID: "));
+  Serial.print(wifiTargetSsid(target));
+  Serial.println(F(")"));
+
+  const bool connected =
+      connectToWifi(wifiTargetSsid(target), wifiTargetPassword(target),
+                    WIFI_CONNECT_TIMEOUT_MS, target);
+
+  // Stamp after the attempt so WIFI_RETRY_DELAY_MS always elapses between
+  // attempts, even when the connect attempt itself consumed the full timeout.
   lastWifiAttemptMs = millis();
-  Serial.println(F("[INFO] Wi-Fi disconnected; attempting recovery"));
 
-  if (activeWifiTarget == WIFI_TARGET_FALLBACK) {
-    return connectToWifi(FALLBACK_WIFI_SSID, FALLBACK_WIFI_PASSWORD,
-                         WIFI_RECONNECT_TIMEOUT_MS, WIFI_TARGET_FALLBACK);
+  if (connected) return true;
+
+  wifiAttemptsInCycle++;
+  const int configured = wifiConfiguredTargetCount();
+  if (wifiAttemptsInCycle >= configured) {
+    wifiConsecutiveFailedCycles++;
+    Serial.print(F("[WARN] Full Wi-Fi cycle failed ("));
+    Serial.print(wifiConsecutiveFailedCycles);
+    Serial.println(F(" consecutive cycle(s); starting next cycle"));
+    wifiAttemptsInCycle = 0;
+  } else {
+    Serial.println(
+        F("[WARN] Wi-Fi attempt failed; trying next network in cycle"));
   }
-
-  bool savedAvailable = (savedSsid.length() > 0 && savedPassword.length() > 0);
-  bool reconnected = savedAvailable
-      ? connectToWifi(savedSsid.c_str(), savedPassword.c_str(),
-                      WIFI_RECONNECT_TIMEOUT_MS, WIFI_TARGET_SAVED)
-      : false;
-
-  if (reconnected) return true;
-
-  reconnectFailures++;
-  if (reconnectFailures >= WIFI_MAX_RECONNECT_FAILURES) {
-    reconnectFailures = 0;
-    Serial.println(F("[INFO] Saved Wi-Fi reconnect failed; trying fallback Wi-Fi"));
-    return connectToWifi(FALLBACK_WIFI_SSID, FALLBACK_WIFI_PASSWORD,
-                         WIFI_RECONNECT_TIMEOUT_MS, WIFI_TARGET_FALLBACK);
-  }
-
-  Serial.println(F("[WARN] Wi-Fi recovery attempt failed; will retry later"));
   return false;
 }
 
@@ -718,18 +789,30 @@ void setup() {
   // Restore the last valid status before any network activity; malformed status is never applied.
   applyDeviceStatus(configLoaded ? lastStatus : String("0000"));
 
+  // Use the same cycle helper as runtime so boot ordering and recovery share
+  // one code path. A fresh boot starts at the saved target; if that fails the
+  // boot continues with the next target in the cycle.
   bool connected = false;
-  if (savedSsid.length() > 0 && savedPassword.length() > 0) {
-    connected = connectToWifi(savedSsid.c_str(), savedPassword.c_str(),
-                              WIFI_CONNECT_TIMEOUT_MS, WIFI_TARGET_SAVED);
+  WifiTarget bootTarget;
+  if (takeNextWifiTarget(&bootTarget)) {
+    connected = connectToWifi(wifiTargetSsid(bootTarget),
+                              wifiTargetPassword(bootTarget),
+                              WIFI_CONNECT_TIMEOUT_MS, bootTarget);
+  }
+  if (!connected && wifiConfiguredTargetCount() > 1) {
+    WifiTarget nextTarget;
+    if (takeNextWifiTarget(&nextTarget)) {
+      Serial.println(F("[INFO] Trying next Wi-Fi network in cycle"));
+      // Keep the same inter-attempt spacing as runtime recovery.
+      delay(WIFI_RETRY_DELAY_MS);
+      connected = connectToWifi(wifiTargetSsid(nextTarget),
+                                wifiTargetPassword(nextTarget),
+                                WIFI_CONNECT_TIMEOUT_MS, nextTarget);
+    }
   }
   if (!connected) {
-    Serial.println(F("[INFO] Trying fallback Wi-Fi"));
-    connected = connectToWifi(FALLBACK_WIFI_SSID, FALLBACK_WIFI_PASSWORD,
-                              WIFI_CONNECT_TIMEOUT_MS, WIFI_TARGET_FALLBACK);
-  }
-  if (!connected) {
-    Serial.println(F("[WARN] No Wi-Fi connection; will retry without rapid looping"));
+    Serial.println(
+        F("[WARN] No Wi-Fi connection; will retry after the backoff delay"));
   }
 
   // First poll is due immediately after Wi-Fi becomes available.

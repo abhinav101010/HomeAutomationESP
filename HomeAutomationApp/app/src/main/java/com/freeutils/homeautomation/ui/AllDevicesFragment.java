@@ -10,6 +10,7 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -54,6 +55,8 @@ public class AllDevicesFragment extends Fragment implements AllDevicesAdapter.De
         errorView = view.findViewById(R.id.textError);
         progress = view.findViewById(R.id.progress);
         swipeRefresh = view.findViewById(R.id.swipeRefresh);
+        swipeRefresh.setColorSchemeColors(
+                ContextCompat.getColor(requireContext(), R.color.primary));
 
         RecyclerView recyclerView = view.findViewById(R.id.recyclerAllDevices);
         recyclerView.setLayoutManager(new LinearLayoutManager(requireContext()));
