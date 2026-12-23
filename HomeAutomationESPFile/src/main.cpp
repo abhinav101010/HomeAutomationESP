@@ -9,6 +9,7 @@
  */
 
 #include <ArduinoJson.h>
+#include <ArduinoOTA.h>
 #include <ESP8266HTTPClient.h>
 #include <ESP8266WiFi.h>
 #include <LittleFS.h>
@@ -22,6 +23,7 @@
 // -----------------------------------------------------------------------------
 // Central configuration (all user-changeable settings live here)
 // -----------------------------------------------------------------------------
+static const uint8_t FIRMWARE_VERSION = 1;
 
 // Device ID generation: prefix + factory MAC (no colons, uppercase).
 static const char *DEVICE_ID_PREFIX = "";
@@ -96,6 +98,7 @@ static bool deviceKeyRejected = false;
 static EspTcpClient tcpClient;
 static bool tcpClientBegun = false;
 static String lastPublishedStatus = "";
+static bool otaInitialized = false;
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -963,6 +966,44 @@ static void pollConfiguration() {
   configFetchPending = false;
 }
 
+static void initArduinoOta() {
+  // Hostname makes the ESP discoverable on the LAN (mDNS / OTA target).
+  String otaHostname = "HomeAutomationESP-" + deviceId;
+  ArduinoOTA.setHostname(otaHostname.c_str());
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+
+  ArduinoOTA.onStart([]() {
+    Serial.println(F("[OTA] Start"));
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println(F("[OTA] End"));
+  });
+  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    // Feed watchdog during flash writes; do not touch relays or TCP.
+    ESP.wdtFeed();
+    Serial.print(F("[OTA] Progress: "));
+    Serial.print(total ? (progress * 100UL) / total : 0);
+    Serial.println(F("%"));
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    Serial.print(F("[OTA] Error["));
+    Serial.print(error);
+    Serial.print(F("]: "));
+    if (error == OTA_AUTH_ERROR)
+      Serial.println(F("Auth Failed"));
+    else if (error == OTA_BEGIN_ERROR)
+      Serial.println(F("Begin Failed"));
+    else if (error == OTA_CONNECT_ERROR)
+      Serial.println(F("Connect Failed"));
+    else if (error == OTA_RECEIVE_ERROR)
+      Serial.println(F("Receive Failed"));
+    else if (error == OTA_END_ERROR)
+      Serial.println(F("End Failed"));
+  });
+
+  ArduinoOTA.begin();
+}
+
 // -----------------------------------------------------------------------------
 // Arduino entry points
 // -----------------------------------------------------------------------------
@@ -970,10 +1011,11 @@ static void pollConfiguration() {
 void setup() {
   Serial.begin(115200);
   delay(100);
-
   Serial.print(F("[INFO] Reset reason: "));
   Serial.println(ESP.getResetReason());
 
+  Serial.print(F("[FIRMWARE]: "));
+  Serial.print(FIRMWARE_VERSION);
   WiFi.mode(WIFI_STA); // ensure factory Wi-Fi API is active before reading MAC
   deviceId = generateDeviceId();
   Serial.print(F("[INFO] Device ID: "));
@@ -1058,9 +1100,34 @@ void setup() {
   // Start persistent TCP client (auth uses existing permanent device key).
   tcpClient.begin(deviceId, savedDeviceKey);
   tcpClientBegun = true;
+
+  // ArduinoOTA (LAN only). Requires Wi-Fi and a non-empty password.
+  // Do not disconnect TCP or touch relays; OTA runs alongside normal operation.
+  if (strlen(OTA_PASSWORD) == 0) {
+    Serial.println(F("[WARN] OTA_PASSWORD is empty; ArduinoOTA disabled (refusing unauthenticated OTA)"));
+  } else if (WiFi.status() == WL_CONNECTED) {
+    initArduinoOta();
+    otaInitialized = true;
+    Serial.print(F("[OTA] ArduinoOTA ready. Hostname: HomeAutomationESP-"));
+    Serial.println(deviceId);
+  } else {
+    Serial.println(F("[INFO] Wi-Fi not connected; ArduinoOTA will start after Wi-Fi connects"));
+  }
 }
 
 void loop() {
+  // Start ArduinoOTA on first Wi-Fi connection if deferred from setup().
+  if (!otaInitialized && strlen(OTA_PASSWORD) > 0 &&
+      WiFi.status() == WL_CONNECTED) {
+    initArduinoOta();
+    otaInitialized = true;
+    Serial.print(F("[OTA] ArduinoOTA ready. Hostname: HomeAutomationESP-"));
+    Serial.println(deviceId);
+  }
+
+  // Service OTA first on every loop pass (non-blocking unless a flash is active).
+  ArduinoOTA.handle();
+
   if (WiFi.status() != WL_CONNECTED) {
     if (!ensureWifiConnected()) {
       delay(200);

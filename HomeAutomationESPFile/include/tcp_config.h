@@ -1,6 +1,12 @@
 #ifndef TCP_CONFIG_H
 #define TCP_CONFIG_H
 
+// ArduinoOTA password (LAN firmware update). Set a non-empty value in secrets.h.
+// Empty disables ArduinoOTA rather than exposing an unauthenticated service.
+#ifndef OTA_PASSWORD
+#define OTA_PASSWORD ""
+#endif
+
 // TCP persistent connection configuration (ESP8266 -> backend Netty server).
 // TLS is enabled by default for production. For trusted local testing only,
 // you may override with -DTCP_USE_TLS=0.

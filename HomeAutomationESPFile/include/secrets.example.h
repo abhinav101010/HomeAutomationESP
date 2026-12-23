@@ -22,5 +22,11 @@
 #define ESP_BOOTSTRAP_KEY ""
 #endif
 
+// ArduinoOTA password (LAN firmware update from a MacBook on the same Wi-Fi).
+// Must be non-empty; ArduinoOTA is disabled when empty.
+#ifndef OTA_PASSWORD
+#define OTA_PASSWORD ""
+#endif
+
 
 #endif // SECRETS_EXAMPLE_H
