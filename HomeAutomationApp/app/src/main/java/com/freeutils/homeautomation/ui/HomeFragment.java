@@ -24,23 +24,36 @@ import com.freeutils.homeautomation.network.ApiCallback;
 import com.freeutils.homeautomation.network.dto.RelayCommandResult;
 import com.freeutils.homeautomation.repository.AuthRepository;
 import com.freeutils.homeautomation.repository.DeviceRepository;
+import com.freeutils.homeautomation.util.PinManager;
 import com.freeutils.homeautomation.util.SessionManager;
+import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.chip.Chip;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** Home screen: device cards with four relay switches. */
-public class HomeFragment extends Fragment implements DeviceAdapter.DeviceActionListener {
+public class HomeFragment extends Fragment implements DeviceAdapter.DeviceActionListener,
+        DeviceAdapter.PinActionListener {
 
     private SessionManager sessionManager;
     private DeviceRepository deviceRepository;
     private AuthRepository authRepository;
+    private PinManager pinManager;
     private DeviceAdapter adapter;
     private TextView emptyView;
     private View progress;
     private SwipeRefreshLayout swipeRefresh;
     private Chip chipTotalDevices;
     private Chip chipConnectedDevices;
+    private MaterialButtonToggleGroup toggleSortPinned;
+
+    // Current sort order for the pinned group; persisted via PinManager.
+    private String sortOrder = PinManager.SORT_ASC;
 
     // Automatic refresh: 10-second interval, single in-flight request at a time.
     private static final long REFRESH_INTERVAL_MS = 10_000L;
@@ -61,6 +74,10 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
         sessionManager = new SessionManager(requireContext());
         deviceRepository = new DeviceRepository(sessionManager);
         authRepository = new AuthRepository(sessionManager);
+        pinManager = new PinManager(requireContext());
+
+        // Restore persisted sort order.
+        sortOrder = pinManager.getSortOrder();
 
         emptyView = view.findViewById(R.id.textEmpty);
         progress = view.findViewById(R.id.progress);
@@ -69,13 +86,31 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
                 ContextCompat.getColor(requireContext(), R.color.primary));
         chipTotalDevices = view.findViewById(R.id.chipTotalDevices);
         chipConnectedDevices = view.findViewById(R.id.chipConnectedDevices);
+        toggleSortPinned = view.findViewById(R.id.toggleSortPinned);
+
+        // Set initial sort toggle state.
+        if (PinManager.SORT_DESC.equals(sortOrder)) {
+            toggleSortPinned.check(R.id.btnSortDesc);
+        } else {
+            toggleSortPinned.check(R.id.btnSortAsc);
+        }
 
         RecyclerView recyclerView = view.findViewById(R.id.recyclerDevices);
         recyclerView.setLayoutManager(new LinearLayoutManager(requireContext()));
-        adapter = new DeviceAdapter(this);
+        adapter = new DeviceAdapter(this, this, pinManager);
         recyclerView.setAdapter(adapter);
 
         swipeRefresh.setOnRefreshListener(() -> loadDevices(true));
+
+        toggleSortPinned.addOnButtonCheckedListener((group, checkedId, isChecked) -> {
+            if (!isChecked) return;
+            String next = checkedId == R.id.btnSortDesc ? PinManager.SORT_DESC : PinManager.SORT_ASC;
+            if (!next.equals(sortOrder)) {
+                sortOrder = next;
+                pinManager.setSortOrder(sortOrder);
+                applyPinnedSorting(adapter.getDevicesSnapshot());
+            }
+        });
     }
 
     @Override
@@ -120,9 +155,14 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
                 if (manual) {
                     showLoading(false);
                 }
-                adapter.setDevices(result);
+                if (result == null) {
+                    result = new ArrayList<>();
+                }
+                // Clean up stale pinned IDs for deleted devices, then apply pin/sort UI-side.
+                pinManager.cleanupStaleIds(toDeviceIdSet(result));
+                applyPinnedSorting(result);
                 updateDashboardStats(result);
-                boolean empty = result == null || result.isEmpty();
+                boolean empty = result.isEmpty();
                 emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
                 // Schedule next automatic refresh after a successful load.
                 schedulePeriodicRefresh();
@@ -144,6 +184,47 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
                 schedulePeriodicRefresh();
             }
         });
+    }
+
+    /**
+     * Applies pinned status and sorting to the device list, then pushes it to the adapter.
+     * Sorting is a UI-side transformation: pinned devices first (sorted by name asc/desc),
+     * then unpinned devices in their original server order. This does not modify the
+     * server response or the Device model's server-backed fields.
+     */
+    private void applyPinnedSorting(List<Device> devices) {
+        List<Device> pinned = new ArrayList<>();
+        List<Device> unpinned = new ArrayList<>();
+        for (Device d : devices) {
+            d.setPinned(pinManager.isPinned(d.getId()));
+            if (d.isPinned()) {
+                pinned.add(d);
+            } else {
+                unpinned.add(d);
+            }
+        }
+
+        Comparator<Device> nameComparator = Comparator.comparing(Device::getName,
+                String.CASE_INSENSITIVE_ORDER);
+        if (PinManager.SORT_DESC.equals(sortOrder)) {
+            nameComparator = nameComparator.reversed();
+        }
+        Collections.sort(pinned, nameComparator);
+
+        // Unpinned devices retain their original server-fetched order.
+        List<Device> sorted = new ArrayList<>();
+        sorted.addAll(pinned);
+        sorted.addAll(unpinned);
+
+        adapter.setDevices(sorted);
+    }
+
+    private Set<Long> toDeviceIdSet(List<Device> devices) {
+        Set<Long> ids = new HashSet<>();
+        for (Device d : devices) {
+            ids.add(d.getId());
+        }
+        return ids;
     }
 
     private void updateDashboardStats(List<Device> devices) {
@@ -238,6 +319,17 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
                 }
             }
         });
+    }
+
+    @Override
+    public void onPinToggle(Device device) {
+        boolean nowPinned = pinManager.toggle(device.getId());
+        // Update the in-memory model so the pin icon flips immediately, then re-sort.
+        device.setPinned(nowPinned);
+        applyPinnedSorting(adapter.getDevicesSnapshot());
+        Toast.makeText(requireContext(),
+                nowPinned ? R.string.pin_device : R.string.unpin_device,
+                Toast.LENGTH_SHORT).show();
     }
 
     private boolean isUnauthorized(String message) {

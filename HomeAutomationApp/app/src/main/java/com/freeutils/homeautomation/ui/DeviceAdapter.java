@@ -3,6 +3,7 @@ package com.freeutils.homeautomation.ui;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageButton;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -12,6 +13,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.freeutils.homeautomation.R;
 import com.freeutils.homeautomation.model.Device;
+import com.freeutils.homeautomation.util.PinManager;
 import com.google.android.material.switchmaterial.SwitchMaterial;
 
 import java.util.ArrayList;
@@ -25,16 +27,26 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
         void onToggle(Device device, int switchIndex, boolean isOn, ToggleCallback callback);
     }
 
+    /** Callback for pin/unpin actions. */
+    public interface PinActionListener {
+        void onPinToggle(Device device);
+    }
+
     public interface ToggleCallback {
         void onComplete(boolean success, String newStatus);
     }
 
     private final List<Device> devices = new ArrayList<>();
     private final DeviceActionListener listener;
+    private final PinActionListener pinListener;
+    private final PinManager pinManager;
     private final Set<String> pendingKeys = new HashSet<>();
 
-    public DeviceAdapter(DeviceActionListener listener) {
+    public DeviceAdapter(DeviceActionListener listener, PinActionListener pinListener,
+                         PinManager pinManager) {
         this.listener = listener;
+        this.pinListener = pinListener;
+        this.pinManager = pinManager;
     }
 
     public void setDevices(List<Device> newDevices) {
@@ -52,6 +64,11 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
                     new DeviceDiffCallback(oldDevices, devices), true);
             results.dispatchUpdatesTo(this);
         }
+    }
+
+    /** Returns a defensive copy of the current device list (for re-sorting). */
+    public List<Device> getDevicesSnapshot() {
+        return new ArrayList<>(devices);
     }
 
     private static class DeviceDiffCallback extends DiffUtil.Callback {
@@ -87,7 +104,8 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
                     && oldItem.getUniqueId().equals(newItem.getUniqueId())
                     && oldItem.getSsid().equals(newItem.getSsid())
                     && oldItem.getStatus().equals(newItem.getStatus())
-                    && oldItem.isOnline() == newItem.isOnline();
+                    && oldItem.isOnline() == newItem.isOnline()
+                    && oldItem.isPinned() == newItem.isPinned();
         }
     }
 
@@ -128,6 +146,7 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
         final TextView deviceId;
         final TextView onlineStatus;
         final View onlineDot;
+        final ImageButton btnPin;
         final SwitchMaterial[] switches = new SwitchMaterial[4];
 
         DeviceViewHolder(@NonNull View itemView) {
@@ -136,6 +155,7 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
             deviceId = itemView.findViewById(R.id.textDeviceId);
             onlineStatus = itemView.findViewById(R.id.textOnlineStatus);
             onlineDot = itemView.findViewById(R.id.viewOnlineDot);
+            btnPin = itemView.findViewById(R.id.btnPinDevice);
             switches[0] = itemView.findViewById(R.id.switch1);
             switches[1] = itemView.findViewById(R.id.switch2);
             switches[2] = itemView.findViewById(R.id.switch3);
@@ -154,6 +174,20 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
             for (SwitchMaterial sw : switches) {
                 sw.setAlpha(alpha);
             }
+
+            // Pin indicator: filled when pinned, outline when not.
+            boolean pinned = pinManager.isPinned(device.getId());
+            btnPin.setImageResource(pinned ? R.drawable.ic_pin_fill_24 : R.drawable.ic_pin_24);
+            int tint = pinned ? R.color.primary : R.color.text_secondary;
+            btnPin.setImageTintList(ContextCompat.getColorStateList(itemView.getContext(), tint));
+            btnPin.setContentDescription(
+                    pinned ? itemView.getContext().getString(R.string.unpin_device)
+                            : itemView.getContext().getString(R.string.pin_device));
+            btnPin.setOnClickListener(v -> {
+                if (pinListener != null) {
+                    pinListener.onPinToggle(device);
+                }
+            });
 
             for (int i = 0; i < switches.length; i++) {
                 final int index = i;

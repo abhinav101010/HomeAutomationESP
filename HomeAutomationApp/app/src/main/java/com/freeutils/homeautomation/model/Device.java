@@ -10,6 +10,7 @@ public class Device implements Serializable {
     private String wifiPassword;
     private String status;
     private boolean online; // computed live by backend (TCP authenticated session present)
+    private boolean pinned; // UI-side only; never sent to the server
 
     public Device() {
         this.status = "0000";
@@ -30,6 +31,8 @@ public class Device implements Serializable {
     public String getWifiPassword() { return wifiPassword; }
     public String getStatus() { return status == null ? "0000" : status; }
     public boolean isOnline() { return online; }
+    public boolean isPinned() { return pinned; }
+    public void setPinned(boolean pinned) { this.pinned = pinned; }
 
 
 

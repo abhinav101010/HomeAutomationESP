@@ -45,6 +45,16 @@
                         android:textStyle="bold"
                         android:textColor="@color/text_primary" />
 
+                    <ImageButton
+                        android:id="@+id/btnPinDevice"
+                        android:layout_width="32dp"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="8dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="@string/pin_device"
+                        android:src="@drawable/ic_pin_24"
+                        app:tint="@color/text_secondary" />
+
                     <View
                         android:id="@+id/viewOnlineDot"
                         android:layout_width="8dp"

@@ -21,21 +21,31 @@ import com.freeutils.homeautomation.model.Device;
 import com.freeutils.homeautomation.network.ApiCallback;
 import com.freeutils.homeautomation.repository.AuthRepository;
 import com.freeutils.homeautomation.repository.DeviceRepository;
+import com.freeutils.homeautomation.util.PinManager;
 import com.freeutils.homeautomation.util.SessionManager;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
-/** All Devices screen: name-only rows with edit/delete actions. */
+/** All Devices screen: name-only rows with pin/edit/delete actions. */
 public class AllDevicesFragment extends Fragment implements AllDevicesAdapter.DeviceActionListener {
 
     private SessionManager sessionManager;
     private DeviceRepository deviceRepository;
     private AuthRepository authRepository;
+    private PinManager pinManager;
     private AllDevicesAdapter adapter;
     private TextView emptyView;
     private TextView errorView;
     private View progress;
     private SwipeRefreshLayout swipeRefresh;
+
+    // Current sort order for the pinned group; persisted via PinManager.
+    private String sortOrder = PinManager.SORT_ASC;
 
     @Nullable
     @Override
@@ -50,6 +60,10 @@ public class AllDevicesFragment extends Fragment implements AllDevicesAdapter.De
         sessionManager = new SessionManager(requireContext());
         deviceRepository = new DeviceRepository(sessionManager);
         authRepository = new AuthRepository(sessionManager);
+        pinManager = new PinManager(requireContext());
+
+        // Restore persisted sort order.
+        sortOrder = pinManager.getSortOrder();
 
         emptyView = view.findViewById(R.id.textEmpty);
         errorView = view.findViewById(R.id.textError);
@@ -60,7 +74,7 @@ public class AllDevicesFragment extends Fragment implements AllDevicesAdapter.De
 
         RecyclerView recyclerView = view.findViewById(R.id.recyclerAllDevices);
         recyclerView.setLayoutManager(new LinearLayoutManager(requireContext()));
-        adapter = new AllDevicesAdapter(this);
+        adapter = new AllDevicesAdapter(this, pinManager);
         recyclerView.setAdapter(adapter);
 
         swipeRefresh.setOnRefreshListener(this::loadDevices);
@@ -84,9 +98,14 @@ public class AllDevicesFragment extends Fragment implements AllDevicesAdapter.De
             public void onSuccess(List<Device> result) {
                 if (!isAdded()) return;
                 showLoading(false);
-                adapter.setDevices(result);
+                if (result == null) {
+                    result = new ArrayList<>();
+                }
+                // Clean up stale pinned IDs, then apply pin/sort UI-side.
+                pinManager.cleanupStaleIds(toDeviceIdSet(result));
+                applyPinnedSorting(result);
                 errorView.setVisibility(View.GONE);
-                boolean empty = result == null || result.isEmpty();
+                boolean empty = result.isEmpty();
                 emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
             }
 
@@ -104,6 +123,45 @@ public class AllDevicesFragment extends Fragment implements AllDevicesAdapter.De
                 }
             }
         });
+    }
+
+    /**
+     * Applies pinned status and sorting to the device list, then pushes it to the adapter.
+     * Sorting is UI-side only: pinned first (sorted by name asc/desc), then unpinned in
+     * original server order. Does not modify the server response or Device model fields.
+     */
+    private void applyPinnedSorting(List<Device> devices) {
+        List<Device> pinned = new ArrayList<>();
+        List<Device> unpinned = new ArrayList<>();
+        for (Device d : devices) {
+            d.setPinned(pinManager.isPinned(d.getId()));
+            if (d.isPinned()) {
+                pinned.add(d);
+            } else {
+                unpinned.add(d);
+            }
+        }
+
+        Comparator<Device> nameComparator = Comparator.comparing(Device::getName,
+                String.CASE_INSENSITIVE_ORDER);
+        if (PinManager.SORT_DESC.equals(sortOrder)) {
+            nameComparator = nameComparator.reversed();
+        }
+        Collections.sort(pinned, nameComparator);
+
+        List<Device> sorted = new ArrayList<>();
+        sorted.addAll(pinned);
+        sorted.addAll(unpinned);
+
+        adapter.setDevices(sorted);
+    }
+
+    private Set<Long> toDeviceIdSet(List<Device> devices) {
+        Set<Long> ids = new HashSet<>();
+        for (Device d : devices) {
+            ids.add(d.getId());
+        }
+        return ids;
     }
 
     private void showLoading(boolean loading) {
@@ -131,6 +189,16 @@ public class AllDevicesFragment extends Fragment implements AllDevicesAdapter.De
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.delete, (dialog, which) -> deleteDevice(device))
                 .show();
+    }
+
+    @Override
+    public void onPinToggle(Device device) {
+        boolean nowPinned = pinManager.toggle(device.getId());
+        device.setPinned(nowPinned);
+        applyPinnedSorting(adapter.getDevicesSnapshot());
+        Toast.makeText(requireContext(),
+                nowPinned ? R.string.pin_device : R.string.unpin_device,
+                Toast.LENGTH_SHORT).show();
     }
 
     private void deleteDevice(Device device) {

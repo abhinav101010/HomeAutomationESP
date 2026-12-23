@@ -43,4 +43,9 @@
     <string name="device_offline">Offline</string>
     <string name="total_devices_label">%d devices</string>
     <string name="connected_devices_label">%d connected</string>
+    <string name="pin_device">Pin device</string>
+    <string name="unpin_device">Unpin device</string>
+    <string name="sort_pinned">Sort pinned</string>
+    <string name="sort_ascending">A \u2013 Z</string>
+    <string name="sort_descending">Z \u2013 A</string>
 </resources>
