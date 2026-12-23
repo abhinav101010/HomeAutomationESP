@@ -28,5 +28,12 @@
 #define OTA_PASSWORD ""
 #endif
 
+// ElegantOTA password (browser firmware upload at http://ESP_IP/update).
+// Must be non-empty; the ElegantOTA portal is disabled when empty.
+// HTTP Basic Auth uses an empty username and this password.
+#ifndef ELEGANTOTA_PASSWORD
+#define ELEGANTOTA_PASSWORD ""
+#endif
+
 
 #endif // SECRETS_EXAMPLE_H

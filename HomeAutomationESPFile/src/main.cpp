@@ -11,7 +11,9 @@
 #include <ArduinoJson.h>
 #include <ArduinoOTA.h>
 #include <ESP8266HTTPClient.h>
+#include <ESP8266WebServer.h>
 #include <ESP8266WiFi.h>
+#include <ElegantOTA.h>
 #include <LittleFS.h>
 #include <WiFiClient.h>
 #include <string.h>
@@ -19,6 +21,12 @@
 
 #include "secrets.h"
 #include "tcp_client.h"
+
+// Browser-based OTA (ElegantOTA) password. Override in secrets.h; empty
+// disables ElegantOTA rather than exposing an unauthenticated update portal.
+#ifndef ELEGANTOTA_PASSWORD
+#define ELEGANTOTA_PASSWORD OTA_PASSWORD
+#endif
 
 // -----------------------------------------------------------------------------
 // Central configuration (all user-changeable settings live here)
@@ -99,6 +107,9 @@ static EspTcpClient tcpClient;
 static bool tcpClientBegun = false;
 static String lastPublishedStatus = "";
 static bool otaInitialized = false;
+static ESP8266WebServer elegantOtaServer(80);
+static bool elegantOtaInitialized = false;
+static unsigned int elegantOtaLastDecile = 0;
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -1004,6 +1015,49 @@ static void initArduinoOta() {
   ArduinoOTA.begin();
 }
 
+/** Configure and start the ElegantOTA browser portal on port 80 (/update).
+ *  Uses synchronous ESP8266WebServer (ELEGANTOTA_USE_ASYNC_WEBSERVER=0) so no
+ *  additional async TCP stack is created alongside the persistent TCP client.
+ *  Requires a non-empty ELEGANTOTA_PASSWORD; never touches TCP or relay state. */
+static void initElegantOta() {
+  if (strlen(ELEGANTOTA_PASSWORD) == 0) {
+    Serial.println(
+        F("[ElegantOTA] ELEGANTOTA_PASSWORD not set; portal disabled"));
+    return;
+  }
+
+  // Empty username + non-empty password enables HTTP Basic Auth in ElegantOTA.
+  ElegantOTA.begin(&elegantOtaServer, "", ELEGANTOTA_PASSWORD);
+
+  ElegantOTA.onStart([]() {
+    elegantOtaLastDecile = 0;
+    ESP.wdtFeed();
+    Serial.println(F("[ElegantOTA] Start"));
+  });
+  ElegantOTA.onProgress([](size_t current, size_t total) {
+    ESP.wdtFeed();
+    unsigned int percent =
+        total ? static_cast<unsigned int>((current * 100UL) / total) : 0;
+    unsigned int decile = percent / 10;
+    if (decile > elegantOtaLastDecile) {
+      elegantOtaLastDecile = decile;
+      Serial.print(F("[ElegantOTA] Progress: "));
+      Serial.print(decile * 10);
+      Serial.println(F("%"));
+    }
+  });
+  ElegantOTA.onEnd([](bool success) {
+    Serial.println(success ? F("[ElegantOTA] End: Success")
+                           : F("[ElegantOTA] End: Failed"));
+  });
+
+  elegantOtaServer.begin();
+  elegantOtaInitialized = true;
+  Serial.print(F("[ElegantOTA] Ready at http://"));
+  Serial.print(WiFi.localIP().toString());
+  Serial.println(F("/update"));
+}
+
 // -----------------------------------------------------------------------------
 // Arduino entry points
 // -----------------------------------------------------------------------------
@@ -1113,6 +1167,16 @@ void setup() {
   } else {
     Serial.println(F("[INFO] Wi-Fi not connected; ArduinoOTA will start after Wi-Fi connects"));
   }
+
+  // ElegantOTA browser portal (LAN only). Same Wi-Fi gate and password guard;
+  // no TCP disconnect or relay changes.
+  if (strlen(ELEGANTOTA_PASSWORD) == 0) {
+    Serial.println(F("[WARN] ELEGANTOTA_PASSWORD is empty; ElegantOTA disabled (refusing unauthenticated OTA)"));
+  } else if (WiFi.status() == WL_CONNECTED) {
+    initElegantOta();
+  } else {
+    Serial.println(F("[INFO] Wi-Fi not connected; ElegantOTA will start after Wi-Fi connects"));
+  }
 }
 
 void loop() {
@@ -1127,6 +1191,17 @@ void loop() {
 
   // Service OTA first on every loop pass (non-blocking unless a flash is active).
   ArduinoOTA.handle();
+
+  // Start ElegantOTA on first Wi-Fi connection if deferred from setup(), then
+  // service browser requests and its safe-reboot scheduler. No blocking delay.
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!elegantOtaInitialized && strlen(ELEGANTOTA_PASSWORD) > 0) {
+      initElegantOta();
+    } else if (elegantOtaInitialized) {
+      elegantOtaServer.handleClient();
+      ElegantOTA.loop();
+    }
+  }
 
   if (WiFi.status() != WL_CONNECTED) {
     if (!ensureWifiConnected()) {
