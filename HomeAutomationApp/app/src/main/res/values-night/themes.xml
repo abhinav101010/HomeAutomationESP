@@ -1,23 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Dark theme: consistent with light variant (always-dark UI). -->
+    <!-- Dark theme: premium dark canvas, elevated dark cards, light text. -->
     <style name="Theme.HomeAutomation" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <!-- Primary brand color. -->
         <item name="colorPrimary">@color/primary</item>
         <item name="colorPrimaryVariant">@color/primary_variant</item>
         <item name="colorOnPrimary">@color/on_primary</item>
+        <!-- Secondary brand color. -->
         <item name="colorSecondary">@color/primary</item>
         <item name="colorSecondaryVariant">@color/primary_variant</item>
         <item name="colorOnSecondary">@color/on_primary</item>
 
-        <item name="colorBackground">@color/bg_main</item>
-        <item name="colorSurface">@color/bg_card</item>
+        <!-- Surfaces and text. -->
+        <item name="colorBackground">@color/colorBackground</item>
+        <item name="colorSurface">@color/colorSurface</item>
+        <item name="colorSurfaceVariant">@color/colorSurfaceVariant</item>
+        <item name="colorOnBackground">@color/colorOnBackground</item>
+        <item name="colorOnSurface">@color/colorOnSurface</item>
+        <item name="colorOnSurfaceVariant">@color/colorOnSurfaceVariant</item>
+        <item name="colorOutline">@color/colorOutline</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/text_secondary</item>
 
-        <item name="colorError">@color/status_offline</item>
+        <!-- Error. -->
+        <item name="colorError">@color/colorError</item>
         <item name="colorOnError">@color/white</item>
 
+        <!-- Switch colors. -->
         <item name="colorControlActivated">@color/primary</item>
-        <item name="colorControlNormal">#FF52525B</item>
+        <item name="colorControlNormal">@color/text_disabled</item>
 
+        <!-- System bars: light icons on the dark canvas. -->
+        <item name="android:windowBackground">@color/bg_main</item>
         <item name="android:statusBarColor">@color/bg_main</item>
         <item name="android:navigationBarColor">@color/bg_main</item>
         <item name="android:windowLightStatusBar">false</item>

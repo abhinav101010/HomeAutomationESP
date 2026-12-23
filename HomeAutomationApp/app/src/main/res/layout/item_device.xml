@@ -7,6 +7,8 @@
     app:cardCornerRadius="@dimen/card_corner_radius"
     app:cardElevation="0dp"
     app:cardUseCompatPadding="false"
+    app:strokeColor="@color/divider"
+    app:strokeWidth="1dp"
     android:foreground="?attr/selectableItemBackground">
 
     <LinearLayout
