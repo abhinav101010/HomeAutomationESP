@@ -51,7 +51,7 @@ static const char *API_CONFIG_PATH_PREFIX = "/api/esp/config/";
 
 // Four relay GPIOs (NodeMCU labels). Active-low relay modules: ON=LOW,
 // OFF=HIGH.
-static const uint8_t RELAY_PINS[4] = {D1, D4, D6, D7};
+static const uint8_t RELAY_PINS[4] = {D1, D5, D6, D7};
 static const uint8_t RELAY_ON_LEVEL = LOW;
 static const uint8_t RELAY_OFF_LEVEL = HIGH;
 
