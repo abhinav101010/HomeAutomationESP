@@ -93,8 +93,13 @@ static String savedSsid;
 static String savedPassword;
 static String savedDeviceKey;
 static String lastStatus = "0000";
+static String lastPersistedStatus = "0000";
 static bool fsMounted = false;
 static bool configFetchPending = true;
+static bool statusSavePending = false;
+static unsigned long statusSaveDueMs = 0;
+static const unsigned long STATUS_SAVE_DEBOUNCE_MS = 400;
+static const unsigned long STATUS_SAVE_RETRY_MS = 2000;
 static unsigned long lastPollMs = 0;
 static unsigned long lastWifiAttemptMs = 0;
 static WifiTarget wifiNextTarget = WIFI_TARGET_SAVED;
@@ -150,6 +155,9 @@ static bool isValidStatus(const String &status) {
   return true;
 }
 
+static bool saveConfig(const String &ssid, const String &password,
+                       const String &deviceKey, const String &status);
+
 static void applyDeviceStatus(const String &status) {
   if (!isValidStatus(status)) {
     Serial.println(
@@ -164,6 +172,66 @@ static void applyDeviceStatus(const String &status) {
   }
   Serial.print(F("[INFO] Relay states applied: "));
   Serial.println(lastStatus);
+}
+
+static void scheduleRelayStatusSave(const char *reason) {
+  if (!isValidStatus(lastStatus)) return;
+  // Do not write when the state hasn't changed from the last persisted value.
+  if (!statusSavePending && lastPersistedStatus == lastStatus) return;
+  statusSaveDueMs = millis() + STATUS_SAVE_DEBOUNCE_MS;
+  if (!statusSavePending) {
+    Serial.print(F("[INFO] Relay status save scheduled ("));
+    Serial.print(reason);
+    Serial.println(F(")"));
+  }
+  statusSavePending = true;
+}
+
+static void persistRelayStatusIfDue() {
+  if (!statusSavePending) return;
+  if (!isValidStatus(lastStatus)) {
+    statusSavePending = false;
+    return;
+  }
+  if (lastPersistedStatus == lastStatus) {
+    statusSavePending = false;
+    return;
+  }
+  unsigned long now = millis();
+  if ((long)(now - statusSaveDueMs) < 0) return;
+
+  // Persist only the latest relay status. Credentials/device keys are kept
+  // unchanged; saveConfig() preserves the existing atomic temp/backup/rename flow.
+  if (savedSsid.length() == 0 || savedPassword.length() == 0 ||
+      savedDeviceKey.length() == 0) {
+    Serial.println(F("[WARN] Relay status save deferred: config credentials/key not available"));
+    statusSaveDueMs = now + STATUS_SAVE_RETRY_MS;
+    statusSavePending = true;
+    return;
+  }
+  if (!fsMounted) {
+    Serial.println(F("[WARN] Relay status save deferred: LittleFS not mounted"));
+    statusSaveDueMs = now + STATUS_SAVE_RETRY_MS;
+    statusSavePending = true;
+    return;
+  }
+
+  Serial.print(F("[INFO] Persisting relay status: "));
+  Serial.println(lastStatus);
+  bool ok = saveConfig(savedSsid, savedPassword, savedDeviceKey, lastStatus);
+  if (ok) {
+    lastPersistedStatus = lastStatus;
+    statusSavePending = (lastPersistedStatus != lastStatus);
+    if (statusSavePending) {
+      // Status changed while writing; debounce again.
+      statusSaveDueMs = millis() + STATUS_SAVE_DEBOUNCE_MS;
+    }
+    Serial.println(F("[INFO] Relay status persisted"));
+  } else {
+    Serial.println(F("[ERROR] Relay status persist failed; will retry"));
+    statusSaveDueMs = millis() + STATUS_SAVE_RETRY_MS;
+    statusSavePending = true; // retain pending save for later retry
+  }
 }
 
 static const char *wifiStatusName(wl_status_t status) {
@@ -929,17 +997,24 @@ static void processConfigResponse(const String &newSsid,
   bool statusChanged = (nextStatus != lastStatus);
   bool saveSucceeded = false;
 
-  if (credsChanged || keyChanged || statusChanged) {
+  if (credsChanged || keyChanged) {
+    // Credentials/device-key changes are persisted immediately (atomic save).
     saveSucceeded = saveConfig(nextSsid, nextPassword, nextKey, nextStatus);
     if (saveSucceeded) {
       savedSsid = nextSsid;
       savedPassword = nextPassword;
       savedDeviceKey = nextKey;
+      lastPersistedStatus = nextStatus;
+      statusSavePending = false;
       if (newDeviceKey.length() > 0)
         deviceKeyRejected = false;
     } else {
       Serial.println(F("[WARN] Could not persist updated config"));
     }
+  } else if (statusChanged) {
+    // Status-only changes: apply GPIO immediately and persist debounced.
+    if (newDeviceKey.length() > 0)
+      deviceKeyRejected = false;
   } else if (newDeviceKey.length() > 0) {
     deviceKeyRejected = false;
   }
@@ -951,8 +1026,11 @@ static void processConfigResponse(const String &newSsid,
     return;
   }
 
-  // Status-only changes update GPIOs immediately, without restart.
+  // Status-only/config changes update GPIOs immediately, without restart.
   applyDeviceStatus(nextStatus);
+  if (statusChanged && !(credsChanged || keyChanged)) {
+    scheduleRelayStatusSave("config-poll");
+  }
 }
 
 static void pollConfiguration() {
@@ -1267,6 +1345,7 @@ void setup() {
 
   bool configLoaded =
       loadConfig(savedSsid, savedPassword, savedDeviceKey, lastStatus);
+  lastPersistedStatus = configLoaded ? lastStatus : String("0000");
 
   // TEMP DIAGNOSTIC (remove after debugging HTTP 401): load existing
   // /esp_config.json using the current configuration-loading code and report
@@ -1425,6 +1504,8 @@ void loop() {
         lastPublishedStatus =
             lastStatus; // avoid immediate re-publish of synced state
         tcpClient.clearStatusDirty();
+        // Persist latest authoritative state after reboot-sync; debounced/no-op if unchanged.
+        scheduleRelayStatusSave("sync-status");
       } else {
         Serial.println(F("[TCP] Ignoring invalid SYNC_STATUS"));
       }
@@ -1443,6 +1524,7 @@ void loop() {
     // Apply relay commands received over TCP.
     TcpRelayCommand cmd;
     if (tcpClient.pollCommand(cmd)) {
+      // 1) Validate + apply GPIO immediately (highest priority).
       if (!isValidStatus(lastStatus))
         lastStatus = "0000";
       String updated = lastStatus;
@@ -1451,17 +1533,25 @@ void loop() {
         updated.setCharAt(idx, cmd.on ? '1' : '0');
       }
       applyDeviceStatus(updated);
+
+      // 2) Report actual relay state over existing TCP protocol.
       bool published = tcpClient.publishRelayStatus(lastStatus, cmd.commandId);
-      // ACK the command delivery/application attempt. The authoritative state
-      // is the RELAY_STATUS message.
+
+      // 3) ACK after GPIO application (do not wait for flash persistence).
       tcpClient.publishCommandAck(cmd.commandId, published,
                                   published ? "" : "Status publish failed");
       if (published) {
         lastPublishedStatus = lastStatus;
         tcpClient.clearStatusDirty();
       }
+
+      // 4) Persist latest state asynchronously with debounce (non-blocking).
+      scheduleRelayStatusSave("tcp-command");
     }
   }
+
+  // Persist relay state outside command/TCP callback path; non-blocking.
+  persistRelayStatusIfDue();
 
   // Lightweight yield to feed WiFi stack / watchdog. No blocking long delay.
   delay(10);
