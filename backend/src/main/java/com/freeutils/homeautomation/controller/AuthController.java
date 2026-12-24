@@ -4,7 +4,10 @@ import com.freeutils.homeautomation.dto.ApiResponse;
 import com.freeutils.homeautomation.dto.AuthResponse;
 import com.freeutils.homeautomation.dto.LoginRequest;
 import com.freeutils.homeautomation.dto.RegisterRequest;
+import com.freeutils.homeautomation.security.UserPrincipal;
 import com.freeutils.homeautomation.service.AuthService;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -34,5 +37,14 @@ public class AuthController {
     public ResponseEntity<ApiResponse<AuthResponse>> login(@Valid @RequestBody LoginRequest request) {
         AuthResponse response = authService.login(request);
         return ResponseEntity.ok(ApiResponse.ok("Login successful", response));
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<ApiResponse<Void>> logout(@AuthenticationPrincipal UserPrincipal principal) {
+        if (principal == null) {
+            throw new BadCredentialsException("Logout requires authentication");
+        }
+        authService.logout(principal.getId());
+        return ResponseEntity.ok(ApiResponse.ok("Logout successful", null));
     }
 }

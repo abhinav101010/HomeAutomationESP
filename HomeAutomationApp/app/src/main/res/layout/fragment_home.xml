@@ -59,7 +59,7 @@
                     app:chipCornerRadius="@dimen/stat_chip_corner_radius" />
             </LinearLayout>
 
-            <!-- Sort control for pinned devices -->
+            <!-- Sort direction for pinned and unpinned device groups -->
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"

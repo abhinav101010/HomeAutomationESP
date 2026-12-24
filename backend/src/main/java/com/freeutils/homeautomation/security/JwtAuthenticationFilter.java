@@ -43,9 +43,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         Long userId = jwtService.extractUserId(token);
+        Long tokenVersion = jwtService.extractTokenVersion(token);
         if (userId != null && SecurityContextHolder.getContext().getAuthentication() == null) {
             User user = userRepository.findById(userId).orElse(null);
-            if (user != null) {
+            Long currentVersion = user == null ? null : user.getTokenVersion();
+            if (user != null && (currentVersion == null || currentVersion.equals(tokenVersion))) {
                 UserPrincipal principal = new UserPrincipal(user.getId(), user.getPhone(), user.getName());
                 UsernamePasswordAuthenticationToken authentication =
                         new UsernamePasswordAuthenticationToken(principal, null, Collections.emptyList());

@@ -31,6 +31,10 @@ public class User {
     @Column(name = "u_devices", columnDefinition = "TEXT")
     private String devices;
 
+    /** Incremented on logout to invalidate previously issued JWTs. */
+    @Column(name = "u_token_version", nullable = false, columnDefinition = "BIGINT DEFAULT 0")
+    private Long tokenVersion = 0L;
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
     public String getName() { return name; }
@@ -43,4 +47,6 @@ public class User {
     public void setPassword(String password) { this.password = password; }
     public String getDevices() { return devices; }
     public void setDevices(String devices) { this.devices = devices; }
+    public Long getTokenVersion() { return tokenVersion; }
+    public void setTokenVersion(Long tokenVersion) { this.tokenVersion = tokenVersion; }
 }

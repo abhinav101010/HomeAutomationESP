@@ -23,11 +23,16 @@ public class JwtService {
     }
 
     public String generateToken(Long userId, String phone) {
+        return generateToken(userId, phone, 0L);
+    }
+
+    public String generateToken(Long userId, String phone, long tokenVersion) {
         Date now = new Date();
         Date expiry = new Date(now.getTime() + expirationMs);
         return Jwts.builder()
                 .subject(String.valueOf(userId))
                 .claim("phone", phone)
+                .claim("ver", tokenVersion)
                 .issuedAt(now)
                 .expiration(expiry)
                 .signWith(key)
@@ -45,6 +50,12 @@ public class JwtService {
 
     public Long extractUserId(String token) {
         return Long.parseLong(parseClaims(token).getSubject());
+    }
+
+    /** Legacy tokens without a ver claim are treated as version 0. */
+    public Long extractTokenVersion(String token) {
+        Number ver = parseClaims(token).get("ver", Number.class);
+        return ver == null ? 0L : ver.longValue();
     }
 
     private Claims parseClaims(String token) {

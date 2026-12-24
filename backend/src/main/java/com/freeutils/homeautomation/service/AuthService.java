@@ -55,7 +55,18 @@ public class AuthService {
             throw new BadCredentialsException("Invalid credentials");
         }
 
-        String token = jwtService.generateToken(user.getId(), user.getPhone());
+        long tokenVersion = user.getTokenVersion() == null ? 0L : user.getTokenVersion();
+        String token = jwtService.generateToken(user.getId(), user.getPhone(), tokenVersion);
         return new AuthResponse(token, user.getId(), user.getName(), user.getPhone(), user.getEmail());
+    }
+
+    /** Invalidates all previously issued tokens for this user by bumping the token version. */
+    @Transactional
+    public void logout(Long userId) {
+        userRepository.findById(userId).ifPresent(user -> {
+            long current = user.getTokenVersion() == null ? 0L : user.getTokenVersion();
+            user.setTokenVersion(current + 1);
+            userRepository.save(user);
+        });
     }
 }

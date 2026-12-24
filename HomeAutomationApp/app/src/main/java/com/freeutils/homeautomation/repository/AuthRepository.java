@@ -89,6 +89,22 @@ public class AuthRepository {
     }
 
     public void logout() {
+        // Best-effort server-side token revocation; local session is cleared regardless.
+        try {
+            apiService.logout().enqueue(new Callback<ApiResponse<Void>>() {
+                @Override
+                public void onResponse(Call<ApiResponse<Void>> call, Response<ApiResponse<Void>> response) {
+                    // No action needed; local session is already cleared.
+                }
+
+                @Override
+                public void onFailure(Call<ApiResponse<Void>> call, Throwable t) {
+                    // Offline/failed logout still clears the local session.
+                }
+            });
+        } catch (Exception ignored) {
+            // Never block local logout on network/API errors.
+        }
         sessionManager.clear();
     }
 

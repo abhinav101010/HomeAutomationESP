@@ -27,6 +27,9 @@ public interface ApiService {
     @POST("api/auth/login")
     Call<ApiResponse<AuthResponse>> login(@Body LoginRequest request);
 
+    @POST("api/auth/logout")
+    Call<ApiResponse<Void>> logout();
+
     @POST("api/devices")
     Call<ApiResponse<Device>> addDevice(@Body DeviceRequest request);
 

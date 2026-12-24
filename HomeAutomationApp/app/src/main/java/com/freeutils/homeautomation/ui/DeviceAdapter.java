@@ -19,6 +19,7 @@ import com.google.android.material.switchmaterial.SwitchMaterial;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceViewHolder> {
@@ -100,10 +101,10 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
             Device oldItem = oldList.get(oldPosition);
             Device newItem = newList.get(newPosition);
             return oldItem.getId() == newItem.getId()
-                    && oldItem.getName().equals(newItem.getName())
-                    && oldItem.getUniqueId().equals(newItem.getUniqueId())
-                    && oldItem.getSsid().equals(newItem.getSsid())
-                    && oldItem.getStatus().equals(newItem.getStatus())
+                    && Objects.equals(oldItem.getName(), newItem.getName())
+                    && Objects.equals(oldItem.getUniqueId(), newItem.getUniqueId())
+                    && Objects.equals(oldItem.getSsid(), newItem.getSsid())
+                    && Objects.equals(oldItem.getStatus(), newItem.getStatus())
                     && oldItem.isOnline() == newItem.isOnline()
                     && oldItem.isPinned() == newItem.isPinned();
         }
@@ -143,7 +144,6 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
 
     class DeviceViewHolder extends RecyclerView.ViewHolder {
         final TextView name;
-        final TextView deviceId;
         final TextView onlineStatus;
         final View onlineDot;
         final ImageButton btnPin;
@@ -152,7 +152,6 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
         DeviceViewHolder(@NonNull View itemView) {
             super(itemView);
             name = itemView.findViewById(R.id.textDeviceName);
-            deviceId = itemView.findViewById(R.id.textDeviceId);
             onlineStatus = itemView.findViewById(R.id.textOnlineStatus);
             onlineDot = itemView.findViewById(R.id.viewOnlineDot);
             btnPin = itemView.findViewById(R.id.btnPinDevice);
@@ -164,7 +163,6 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
 
         void bind(Device device) {
             name.setText(device.getName());
-            deviceId.setText("ID: " + device.getUniqueId());
             onlineStatus.setText(device.isOnline() ? R.string.device_online : R.string.device_offline);
             int statusColor = device.isOnline() ? R.color.status_online : R.color.status_offline;
             onlineDot.setBackgroundTintList(ContextCompat.getColorStateList(itemView.getContext(), statusColor));

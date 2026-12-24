@@ -24,14 +24,13 @@ import com.freeutils.homeautomation.network.ApiCallback;
 import com.freeutils.homeautomation.network.dto.RelayCommandResult;
 import com.freeutils.homeautomation.repository.AuthRepository;
 import com.freeutils.homeautomation.repository.DeviceRepository;
+import com.freeutils.homeautomation.util.DeviceSorter;
 import com.freeutils.homeautomation.util.PinManager;
 import com.freeutils.homeautomation.util.SessionManager;
 import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.chip.Chip;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -52,7 +51,8 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
     private Chip chipConnectedDevices;
     private MaterialButtonToggleGroup toggleSortPinned;
 
-    // Current sort order for the pinned group; persisted via PinManager.
+    // Selected alphabetical direction (A-Z / Z-A) for both pinned and unpinned groups;
+    // persisted via PinManager.
     private String sortOrder = PinManager.SORT_ASC;
 
     // Automatic refresh: 10-second interval, single in-flight request at a time.
@@ -188,35 +188,13 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
 
     /**
      * Applies pinned status and sorting to the device list, then pushes it to the adapter.
-     * Sorting is a UI-side transformation: pinned devices first (sorted by name asc/desc),
-     * then unpinned devices in their original server order. This does not modify the
-     * server response or the Device model's server-backed fields.
+     * Sorting is a UI-side transformation: pinned devices first, then unpinned devices.
+     * The selected A-Z / Z-A direction applies independently to each group. This does not
+     * modify the server response or the Device model's server-backed fields.
      */
     private void applyPinnedSorting(List<Device> devices) {
-        List<Device> pinned = new ArrayList<>();
-        List<Device> unpinned = new ArrayList<>();
-        for (Device d : devices) {
-            d.setPinned(pinManager.isPinned(d.getId()));
-            if (d.isPinned()) {
-                pinned.add(d);
-            } else {
-                unpinned.add(d);
-            }
-        }
-
-        Comparator<Device> nameComparator = Comparator.comparing(Device::getName,
-                String.CASE_INSENSITIVE_ORDER);
-        if (PinManager.SORT_DESC.equals(sortOrder)) {
-            nameComparator = nameComparator.reversed();
-        }
-        Collections.sort(pinned, nameComparator);
-
-        // Unpinned devices retain their original server-fetched order.
-        List<Device> sorted = new ArrayList<>();
-        sorted.addAll(pinned);
-        sorted.addAll(unpinned);
-
-        adapter.setDevices(sorted);
+        adapter.setDevices(DeviceSorter.sort(
+                devices, pinManager.getPinnedIds(), PinManager.SORT_DESC.equals(sortOrder)));
     }
 
     private Set<Long> toDeviceIdSet(List<Device> devices) {

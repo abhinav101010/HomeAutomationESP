@@ -12,7 +12,7 @@ import java.util.Set;
  *
  * <p>Pinned device IDs are stored as strings (not names) so renaming a device
  * never loses its pinned status. The sort order (ascending/descending by name)
- * applies only to the pinned group.
+ * applies independently to both the pinned and unpinned groups.
  */
 public class PinManager {
     private static final String PREFS_NAME = "device_pins";
@@ -57,12 +57,12 @@ public class PinManager {
         return next;
     }
 
-    /** Returns the current pinned-group sort order: {@link #SORT_ASC} or {@link #SORT_DESC}. */
+    /** Returns the current sort direction: {@link #SORT_ASC} or {@link #SORT_DESC}. */
     public String getSortOrder() {
         return prefs.getString(KEY_SORT_ORDER, SORT_ASC);
     }
 
-    /** Persists the pinned-group sort order. */
+    /** Persists the sort direction. */
     public void setSortOrder(String order) {
         prefs.edit().putString(KEY_SORT_ORDER, order).apply();
     }
