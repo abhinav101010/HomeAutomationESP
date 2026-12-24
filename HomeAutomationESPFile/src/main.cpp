@@ -52,8 +52,8 @@ static const char *API_CONFIG_PATH_PREFIX = "/api/esp/config/";
 // Four relay GPIOs (NodeMCU labels). Active-low relay modules: ON=LOW,
 // OFF=HIGH.
 static const uint8_t RELAY_PINS[4] = {D1, D5, D6, D7};
-static const uint8_t RELAY_ON_LEVEL = LOW;
-static const uint8_t RELAY_OFF_LEVEL = HIGH;
+static const uint8_t RELAY_ON_LEVEL = HIGH;
+static const uint8_t RELAY_OFF_LEVEL = LOW;
 
 // Timing (milliseconds).
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 20000;
@@ -109,6 +109,7 @@ static String lastPublishedStatus = "";
 static bool otaInitialized = false;
 static ESP8266WebServer elegantOtaServer(80);
 static bool elegantOtaInitialized = false;
+static bool webServerStarted = false;
 static unsigned int elegantOtaLastDecile = 0;
 
 // -----------------------------------------------------------------------------
@@ -977,6 +978,177 @@ static void pollConfiguration() {
   configFetchPending = false;
 }
 
+static String htmlEscape(const String &input) {
+  String out;
+  out.reserve(input.length() + 8);
+  for (size_t i = 0; i < input.length(); i++) {
+    char c = input.charAt(i);
+    switch (c) {
+    case '&':
+      out += F("&amp;");
+      break;
+    case '<':
+      out += F("&lt;");
+      break;
+    case '>':
+      out += F("&gt;");
+      break;
+    case '"':
+      out += F("&quot;");
+      break;
+    case '\'':
+      out += F("&#39;");
+      break;
+    default:
+      out += c;
+      break;
+    }
+  }
+  return out;
+}
+
+static const char CONFIG_PAGE_HTML[] PROGMEM = R"HTML(<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP8266 Device Info</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f8fa;color:#1f2937;margin:0;padding:16px}
+.card{max-width:720px;margin:0 auto;background:#fff;border:1px solid #dbe2ea;border-radius:12px;padding:20px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+h1{margin:0 0 8px;font-size:1.4rem}p.sub{margin:0 0 16px;color:#5b6775}
+.idbox{background:#f0f7ff;border:1px solid #bfd7ff;border-radius:10px;padding:14px;margin:12px 0}
+.label{font-size:.85rem;color:#5b6775;margin-bottom:6px}
+.id{font-size:1.35rem;font-weight:700;word-break:break-all;color:#0b3d91}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px}
+button{background:#0b63ce;color:#fff;border:0;border-radius:8px;padding:10px 14px;font-size:.95rem;cursor:pointer}
+button:active{opacity:.9}.muted{color:#5b6775;font-size:.9rem}
+table{width:100%;border-collapse:collapse;margin-top:14px}
+td{padding:10px 6px;border-top:1px solid #e7edf3;vertical-align:top}
+td.k{width:42%;color:#5b6775}.ok{color:#157347}.bad{color:#b42318}
+@media (max-width:480px){.id{font-size:1.1rem}td{display:block;width:auto;padding:6px 0}.k{padding-bottom:0;border-top:1px solid #e7edf3}}
+</style></head><body>
+<div class="card">
+  <h1>ESP8266 Device Info</h1>
+  <p class="sub">Local device information page. Refreshes Wi-Fi details every 10 seconds.</p>
+  <div class="idbox">
+    <div class="label">Device ID (use this when registering the device)</div>
+    <div id="deviceId" class="id">__DEVICE_ID__</div>
+    <div class="row">
+      <button id="copyBtn" type="button">Copy Device ID</button>
+      <span id="copyMsg" class="muted"></span>
+    </div>
+  </div>
+  <table>
+    <tr><td class="k">Hostname</td><td id="hostname">__HOSTNAME__</td></tr>
+    <tr><td class="k">Wi-Fi SSID</td><td id="ssid">__SSID__</td></tr>
+    <tr><td class="k">IP Address</td><td id="ip">__IP__</td></tr>
+    <tr><td class="k">Wi-Fi Signal (RSSI)</td><td id="rssi">__RSSI__</td></tr>
+    <tr><td class="k">Wi-Fi Status</td><td id="wstatus">__WIFI_STATUS__</td></tr>
+    <tr><td class="k">Firmware Version</td><td id="fw">__FW__</td></tr>
+  </table>
+  <p class="muted" id="updated">Last updated: just now</p>
+</div>
+<script>
+const idEl=document.getElementById('deviceId');
+const msg=document.getElementById('copyMsg');
+function setMsg(t){msg.textContent=t;setTimeout(()=>{if(msg.textContent===t)msg.textContent='';},2000);}
+function fallbackCopy(text){
+  const ta=document.createElement('textarea');ta.value=text;ta.setAttribute('readonly','');
+  ta.style.position='absolute';ta.style.left='-9999px';document.body.appendChild(ta);
+  ta.select();ta.setSelectionRange(0,text.length);let ok=false;
+  try{ok=document.execCommand('copy');}catch(e){ok=false;}
+  document.body.removeChild(ta);return ok;
+}
+document.getElementById('copyBtn').addEventListener('click',async()=>{
+  const text=idEl.textContent.trim();
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    try{await navigator.clipboard.writeText(text);setMsg('Copied');return;}catch(e){}
+  }
+  setMsg(fallbackCopy(text)?'Copied':'Copy failed');
+});
+async function refresh(){
+  try{
+    const r=await fetch('/config/status',{cache:'no-store'});
+    if(!r.ok) return;
+    const d=await r.json();
+    if(d.deviceId) idEl.textContent=d.deviceId;
+    document.getElementById('hostname').textContent=d.hostname||'';
+    document.getElementById('ssid').textContent=d.ssid||'';
+    document.getElementById('ip').textContent=d.ip||'';
+    document.getElementById('rssi').textContent=(d.rssi!==undefined&&d.rssi!==null)?(d.rssi+' dBm'):'';
+    document.getElementById('wstatus').textContent=d.wifiStatus||'';
+    document.getElementById('fw').textContent=d.firmwareVersion||'';
+    document.getElementById('updated').textContent='Last updated: '+new Date().toLocaleTimeString();
+  }catch(e){}
+}
+setInterval(refresh,10000);
+</script>
+</body></html>)HTML";
+
+static String jsonEscape(const String &input) {
+  String out;
+  out.reserve(input.length() + 8);
+  for (size_t i = 0; i < input.length(); i++) {
+    char c = input.charAt(i);
+    switch (c) {
+    case '\\': out += F("\\\\"); break;
+    case '"':  out += F("\\\""); break;
+    case '\n': out += F("\\n"); break;
+    case '\r': out += F("\\r"); break;
+    case '\t': out += F("\\t"); break;
+    default:
+      if (static_cast<uint8_t>(c) < 0x20) {
+        // drop control chars
+      } else {
+        out += c;
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+static void handleConfigStatus() {
+  String ssid = (WiFi.status() == WL_CONNECTED) ? WiFi.SSID() : String("");
+  String ip = WiFi.localIP().toString();
+  String json;
+  json.reserve(192);
+  json += F("{\"deviceId\":\"");
+  json += jsonEscape(deviceId);
+  json += F("\",\"hostname\":\"HomeAutomationESP-");
+  json += jsonEscape(deviceId);
+  json += F("\",\"ssid\":\"");
+  json += jsonEscape(ssid);
+  json += F("\",\"ip\":\"");
+  json += jsonEscape(ip);
+  json += F("\",\"rssi\":");
+  json += String((WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0);
+  json += F(",\"wifiStatus\":\"");
+  json += jsonEscape(String(wifiStatusName(WiFi.status())));
+  json += F("\",\"firmwareVersion\":\"");
+  json += String(FIRMWARE_VERSION);
+  json += F("\"}");
+  elegantOtaServer.send(200, "application/json; charset=utf-8", json);
+}
+
+static void handleConfigPage() {
+  String page = FPSTR(CONFIG_PAGE_HTML);
+  page.replace(F("__DEVICE_ID__"), htmlEscape(deviceId));
+  page.replace(F("__HOSTNAME__"), htmlEscape(String("HomeAutomationESP-") + deviceId));
+  String ssid = (WiFi.status() == WL_CONNECTED) ? WiFi.SSID() : String("(not connected)");
+  page.replace(F("__SSID__"), htmlEscape(ssid));
+  page.replace(F("__IP__"), htmlEscape(WiFi.localIP().toString()));
+  page.replace(F("__RSSI__"), (WiFi.status() == WL_CONNECTED) ? (String(WiFi.RSSI()) + " dBm") : String("N/A"));
+  page.replace(F("__WIFI_STATUS__"), htmlEscape(String(wifiStatusName(WiFi.status()))));
+  page.replace(F("__FW__"), htmlEscape(String(FIRMWARE_VERSION)));
+  elegantOtaServer.send(200, "text/html; charset=utf-8", page);
+}
+
+static void initDeviceInfoRoutes() {
+  elegantOtaServer.on("/config", HTTP_GET, handleConfigPage);
+  elegantOtaServer.on("/config/status", HTTP_GET, handleConfigStatus);
+}
+
 static void initArduinoOta() {
   // Hostname makes the ESP discoverable on the LAN (mDNS / OTA target).
   String otaHostname = "HomeAutomationESP-" + deviceId;
@@ -1015,47 +1187,58 @@ static void initArduinoOta() {
   ArduinoOTA.begin();
 }
 
-/** Configure and start the ElegantOTA browser portal on port 80 (/update).
- *  Uses synchronous ESP8266WebServer (ELEGANTOTA_USE_ASYNC_WEBSERVER=0) so no
- *  additional async TCP stack is created alongside the persistent TCP client.
- *  Requires a non-empty ELEGANTOTA_PASSWORD; never touches TCP or relay state. */
-static void initElegantOta() {
+/** Configure and start the shared port-80 web server.
+ *  Registers /config device-info routes. Registers ElegantOTA at /update only
+ *  when ELEGANTOTA_PASSWORD is non-empty. Uses the existing synchronous
+ *  ESP8266WebServer (ELEGANTOTA_USE_ASYNC_WEBSERVER=0) so no additional async
+ *  TCP stack is created alongside the persistent TCP client. Never touches TCP
+ *  or relay state. */
+static void initWebServer() {
+  if (webServerStarted) return;
+
+  initDeviceInfoRoutes();
+
   if (strlen(ELEGANTOTA_PASSWORD) == 0) {
     Serial.println(
         F("[ElegantOTA] ELEGANTOTA_PASSWORD not set; portal disabled"));
-    return;
+  } else {
+    // Empty username + non-empty password enables HTTP Basic Auth in ElegantOTA.
+    ElegantOTA.begin(&elegantOtaServer, "", ELEGANTOTA_PASSWORD);
+
+    ElegantOTA.onStart([]() {
+      elegantOtaLastDecile = 0;
+      ESP.wdtFeed();
+      Serial.println(F("[ElegantOTA] Start"));
+    });
+    ElegantOTA.onProgress([](size_t current, size_t total) {
+      ESP.wdtFeed();
+      unsigned int percent =
+          total ? static_cast<unsigned int>((current * 100UL) / total) : 0;
+      unsigned int decile = percent / 10;
+      if (decile > elegantOtaLastDecile) {
+        elegantOtaLastDecile = decile;
+        Serial.print(F("[ElegantOTA] Progress: "));
+        Serial.print(decile * 10);
+        Serial.println(F("%"));
+      }
+    });
+    ElegantOTA.onEnd([](bool success) {
+      Serial.println(success ? F("[ElegantOTA] End: Success")
+                             : F("[ElegantOTA] End: Failed"));
+    });
+    elegantOtaInitialized = true;
   }
 
-  // Empty username + non-empty password enables HTTP Basic Auth in ElegantOTA.
-  ElegantOTA.begin(&elegantOtaServer, "", ELEGANTOTA_PASSWORD);
-
-  ElegantOTA.onStart([]() {
-    elegantOtaLastDecile = 0;
-    ESP.wdtFeed();
-    Serial.println(F("[ElegantOTA] Start"));
-  });
-  ElegantOTA.onProgress([](size_t current, size_t total) {
-    ESP.wdtFeed();
-    unsigned int percent =
-        total ? static_cast<unsigned int>((current * 100UL) / total) : 0;
-    unsigned int decile = percent / 10;
-    if (decile > elegantOtaLastDecile) {
-      elegantOtaLastDecile = decile;
-      Serial.print(F("[ElegantOTA] Progress: "));
-      Serial.print(decile * 10);
-      Serial.println(F("%"));
-    }
-  });
-  ElegantOTA.onEnd([](bool success) {
-    Serial.println(success ? F("[ElegantOTA] End: Success")
-                           : F("[ElegantOTA] End: Failed"));
-  });
-
   elegantOtaServer.begin();
-  elegantOtaInitialized = true;
-  Serial.print(F("[ElegantOTA] Ready at http://"));
+  webServerStarted = true;
+  Serial.print(F("[Web] Ready at http://"));
   Serial.print(WiFi.localIP().toString());
-  Serial.println(F("/update"));
+  Serial.println(F("/config"));
+  if (elegantOtaInitialized) {
+    Serial.print(F("[ElegantOTA] Ready at http://"));
+    Serial.print(WiFi.localIP().toString());
+    Serial.println(F("/update"));
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -1168,14 +1351,16 @@ void setup() {
     Serial.println(F("[INFO] Wi-Fi not connected; ArduinoOTA will start after Wi-Fi connects"));
   }
 
-  // ElegantOTA browser portal (LAN only). Same Wi-Fi gate and password guard;
-  // no TCP disconnect or relay changes.
+  // Shared port-80 web server (LAN only): /config device info page and
+  // ElegantOTA /update (when password configured). Same Wi-Fi gate; no TCP
+  // disconnect or relay changes.
   if (strlen(ELEGANTOTA_PASSWORD) == 0) {
     Serial.println(F("[WARN] ELEGANTOTA_PASSWORD is empty; ElegantOTA disabled (refusing unauthenticated OTA)"));
-  } else if (WiFi.status() == WL_CONNECTED) {
-    initElegantOta();
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    initWebServer();
   } else {
-    Serial.println(F("[INFO] Wi-Fi not connected; ElegantOTA will start after Wi-Fi connects"));
+    Serial.println(F("[INFO] Wi-Fi not connected; /config and ElegantOTA will start after Wi-Fi connects"));
   }
 }
 
@@ -1192,14 +1377,17 @@ void loop() {
   // Service OTA first on every loop pass (non-blocking unless a flash is active).
   ArduinoOTA.handle();
 
-  // Start ElegantOTA on first Wi-Fi connection if deferred from setup(), then
-  // service browser requests and its safe-reboot scheduler. No blocking delay.
+  // Start shared web server on first Wi-Fi connection if deferred from setup(),
+  // then service /config and ElegantOTA requests plus ElegantOTA's safe-reboot
+  // scheduler. No blocking delay.
   if (WiFi.status() == WL_CONNECTED) {
-    if (!elegantOtaInitialized && strlen(ELEGANTOTA_PASSWORD) > 0) {
-      initElegantOta();
-    } else if (elegantOtaInitialized) {
+    if (!webServerStarted) {
+      initWebServer();
+    } else {
       elegantOtaServer.handleClient();
-      ElegantOTA.loop();
+      if (elegantOtaInitialized) {
+        ElegantOTA.loop();
+      }
     }
   }
 
