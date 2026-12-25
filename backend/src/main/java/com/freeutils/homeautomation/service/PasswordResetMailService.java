@@ -4,6 +4,7 @@ import jakarta.mail.Session;
 import jakarta.mail.internet.MimeMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
@@ -60,6 +61,7 @@ public class PasswordResetMailService {
      * Spring-managed constructor. Credentials come exclusively from Spring {@value} properties
      * (environment variables). When {@code mailEnabled} is false, no Gmail API client is needed.
      */
+    @Autowired
     public PasswordResetMailService(
             @Value("${app.gmail.api.enabled:false}") boolean mailEnabled,
             @Value("${app.gmail.sender-address:}") String fromAddress,
