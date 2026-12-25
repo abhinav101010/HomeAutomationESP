@@ -93,8 +93,8 @@ public class PasswordResetService {
         try {
             mailService.sendPasswordResetEmail(user.getEmail(), rawToken);
         } catch (Exception e) {
-            // Token remains valid for the configured window; do not expose details.
-            log.warn("Password reset email delivery failed for a reset request");
+            // Token remains valid for the configured window; do not expose token/link/credentials.
+            log.warn("Password reset email delivery failed for a reset request: {}", e.getClass().getName());
         }
     }
 

@@ -59,9 +59,9 @@ public class PasswordResetMailService {
             mailSender.send(message);
             log.info("Password reset email dispatched to a registered address");
         } catch (Exception e) {
-            // Never include the token or reset link in logs.
-            log.warn("Failed to dispatch password reset email: {}", e.getClass().getSimpleName());
-            throw new IllegalStateException("Unable to send password reset email");
+            // Never include the token or reset link in logs. Log full exception for diagnosis.
+            log.warn("Failed to dispatch password reset email: {}", e.getClass().getName(), e);
+            throw new IllegalStateException("Unable to send password reset email", e);
         }
     }
 
