@@ -8,6 +8,9 @@ import com.freeutils.homeautomation.network.RetrofitClient;
 import com.freeutils.homeautomation.network.dto.AuthResponse;
 import com.freeutils.homeautomation.network.dto.LoginRequest;
 import com.freeutils.homeautomation.network.dto.RegisterRequest;
+import com.freeutils.homeautomation.network.dto.ChangePasswordRequest;
+import com.freeutils.homeautomation.network.dto.ForgotPasswordRequest;
+import com.freeutils.homeautomation.network.dto.ResetPasswordRequest;
 import com.freeutils.homeautomation.util.SessionManager;
 import com.google.gson.Gson;
 import com.google.gson.JsonSyntaxException;
@@ -79,6 +82,63 @@ public class AuthRepository {
                     return;
                 }
                 callback.onError(messageFromError(response, "Registration failed. Please try again."));
+            }
+
+            @Override
+            public void onFailure(Call<ApiResponse<Void>> call, Throwable t) {
+                callback.onError(networkMessage(t));
+            }
+        });
+    }
+
+    public void forgotPassword(String email, ApiCallback<String> callback) {
+        apiService.forgotPassword(new ForgotPasswordRequest(email)).enqueue(new Callback<ApiResponse<Void>>() {
+            @Override
+            public void onResponse(Call<ApiResponse<Void>> call, Response<ApiResponse<Void>> response) {
+                if (response.isSuccessful()) {
+                    ApiResponse<Void> body = response.body();
+                    callback.onSuccess(messageFromBody(body, "If an account with that email exists, a password reset link has been sent."));
+                    return;
+                }
+                callback.onError(messageFromError(response, "Unable to process request. Please try again."));
+            }
+
+            @Override
+            public void onFailure(Call<ApiResponse<Void>> call, Throwable t) {
+                callback.onError(networkMessage(t));
+            }
+        });
+    }
+
+    public void resetPassword(String token, String newPassword, String confirmPassword, ApiCallback<String> callback) {
+        apiService.resetPassword(new ResetPasswordRequest(token, newPassword, confirmPassword)).enqueue(new Callback<ApiResponse<Void>>() {
+            @Override
+            public void onResponse(Call<ApiResponse<Void>> call, Response<ApiResponse<Void>> response) {
+                if (response.isSuccessful()) {
+                    ApiResponse<Void> body = response.body();
+                    callback.onSuccess(messageFromBody(body, "Password has been reset successfully. Please log in."));
+                    return;
+                }
+                callback.onError(messageFromError(response, "This password reset link is invalid or has expired."));
+            }
+
+            @Override
+            public void onFailure(Call<ApiResponse<Void>> call, Throwable t) {
+                callback.onError(networkMessage(t));
+            }
+        });
+    }
+
+    public void changePassword(String currentPassword, String newPassword, String confirmPassword, ApiCallback<String> callback) {
+        apiService.changePassword(new ChangePasswordRequest(currentPassword, newPassword, confirmPassword)).enqueue(new Callback<ApiResponse<Void>>() {
+            @Override
+            public void onResponse(Call<ApiResponse<Void>> call, Response<ApiResponse<Void>> response) {
+                if (response.isSuccessful()) {
+                    ApiResponse<Void> body = response.body();
+                    callback.onSuccess(messageFromBody(body, "Password changed successfully. Please log in again."));
+                    return;
+                }
+                callback.onError(messageFromError(response, "Unable to change password."));
             }
 
             @Override

@@ -95,6 +95,8 @@ public class HomeActivity extends AppCompatActivity implements MainNavigationHos
             showAllDevices();
         } else if (id == R.id.nav_add_device) {
             openAddDevice();
+        } else if (id == R.id.nav_change_password) {
+            startActivity(new Intent(this, ChangePasswordActivity.class));
         } else if (id == R.id.nav_logout) {
             authRepository.logout();
             navigateToLogin();

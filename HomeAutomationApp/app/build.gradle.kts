@@ -19,6 +19,10 @@ android {
         // Override for a real device, e.g. http://192.168.1.10:8080/
         buildConfigField("String", "BASE_URL", "\"https://64.227.137.101/\"")
 
+        // HTTPS host/path used by emailed reset links (Android App Links). Must match backend PASSWORD_RESET_BASE_URL.
+        manifestPlaceholders["resetPasswordHost"] = "64.227.137.101"
+        manifestPlaceholders["resetPasswordPathPrefix"] = "/reset-password"
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

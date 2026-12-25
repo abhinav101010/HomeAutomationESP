@@ -8,6 +8,10 @@ import com.freeutils.homeautomation.network.dto.DeviceUpdateRequest;
 import com.freeutils.homeautomation.network.dto.LoginRequest;
 import com.freeutils.homeautomation.network.dto.RegisterRequest;
 
+import com.freeutils.homeautomation.network.dto.ChangePasswordRequest;
+import com.freeutils.homeautomation.network.dto.ForgotPasswordRequest;
+import com.freeutils.homeautomation.network.dto.ResetPasswordRequest;
+
 import java.util.List;
 
 import retrofit2.Call;
@@ -29,6 +33,15 @@ public interface ApiService {
 
     @POST("api/auth/logout")
     Call<ApiResponse<Void>> logout();
+
+    @POST("api/auth/forgot-password")
+    Call<ApiResponse<Void>> forgotPassword(@Body ForgotPasswordRequest request);
+
+    @POST("api/auth/reset-password")
+    Call<ApiResponse<Void>> resetPassword(@Body ResetPasswordRequest request);
+
+    @POST("api/auth/change-password")
+    Call<ApiResponse<Void>> changePassword(@Body ChangePasswordRequest request);
 
     @POST("api/devices")
     Call<ApiResponse<Device>> addDevice(@Body DeviceRequest request);
