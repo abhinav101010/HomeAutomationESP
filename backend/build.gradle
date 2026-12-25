@@ -23,6 +23,9 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-security'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    // Gmail API (HTTPS) replaces SMTP for password-reset email delivery.
+    // Outbound SMTP ports (25/465/587) are blocked on the production host;
+    // Gmail API uses standard HTTPS (443).
     implementation 'org.springframework.boot:spring-boot-starter-mail'
     implementation 'io.netty:netty-handler:4.1.118.Final'
     implementation 'io.netty:netty-codec:4.1.118.Final'

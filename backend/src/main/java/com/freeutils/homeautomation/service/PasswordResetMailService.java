@@ -1,45 +1,109 @@
 package com.freeutils.homeautomation.service;
 
+import jakarta.mail.Session;
 import jakarta.mail.internet.MimeMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 
+import java.io.ByteArrayOutputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.Properties;
 
+/**
+ * Sends password-reset emails via the Google Gmail API over HTTPS.
+ *
+ * <p>This replaces the previous SMTP-based delivery. Outbound SMTP ports (25/465/587) are
+ * blocked on the production host, so the Gmail API (HTTPS port 443) is used instead.
+ *
+ * <p>Authentication uses OAuth 2.0 with a refresh token (offline access). The service obtains
+ * an access token from Google's OAuth2 token endpoint and automatically refreshes it when it
+ * expires or when the Gmail API returns 401. No username/password or app password is ever used.
+ *
+ * <p>Never logs reset tokens, complete reset URLs, OAuth access/refresh tokens, or credentials.
+ */
 @Service
 public class PasswordResetMailService {
 
     private static final Logger log = LoggerFactory.getLogger(PasswordResetMailService.class);
 
-    private final JavaMailSender mailSender;
+    private static final String GMAIL_API_SEND_URL =
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
+    private static final String OAUTH2_TOKEN_URL = "https://oauth2.googleapis.com/token";
+    private static final String APPLICATION_NAME = "HomeAutomation";
+    private static final String GRANT_TYPE_REFRESH_TOKEN = "refresh_token";
+
     private final String fromAddress;
     private final String fromName;
     private final String resetBaseUrl;
     private final boolean mailEnabled;
 
-    public PasswordResetMailService(ObjectProvider<JavaMailSender> mailSenderProvider,
-                                    @Value("${app.mail.from-address:}") String fromAddress,
-                                    @Value("${app.mail.from-name:Home Automation}") String fromName,
-                                    @Value("${app.password-reset.base-url:}") String resetBaseUrl,
-                                    @Value("${app.mail.enabled:false}") boolean mailEnabled) {
-        this.mailSender = mailSenderProvider.getIfAvailable();
+    // OAuth2 credentials (from env vars). Never logged.
+    private final String clientId;
+    private final String clientSecret;
+    private final String refreshToken;
+
+    // Cached access token and its expiry. Accessed under synchronization.
+    private volatile String accessToken;
+    private volatile long accessTokenExpiresAtEpochMs;
+
+    HttpClient httpClient;
+
+    /**
+     * Spring-managed constructor. Credentials come exclusively from Spring {@value} properties
+     * (environment variables). When {@code mailEnabled} is false, no Gmail API client is needed.
+     */
+    public PasswordResetMailService(
+            @Value("${app.gmail.api.enabled:false}") boolean mailEnabled,
+            @Value("${app.gmail.sender-address:}") String fromAddress,
+            @Value("${app.gmail.sender-name:Home Automation}") String fromName,
+            @Value("${app.password-reset.base-url:}") String resetBaseUrl,
+            @Value("${app.gmail.client-id:}") String clientId,
+            @Value("${app.gmail.client-secret:}") String clientSecret,
+            @Value("${app.gmail.refresh-token:}") String refreshToken) {
+        this(mailEnabled, fromAddress, fromName, resetBaseUrl, clientId, clientSecret,
+                refreshToken, HttpClient.newBuilder()
+                        .connectTimeout(java.time.Duration.ofSeconds(10))
+                        .build());
+    }
+
+    /**
+     * Package-private constructor for testing: injects a mock {@link HttpClient} directly.
+     */
+    PasswordResetMailService(boolean mailEnabled, String fromAddress, String fromName,
+                             String resetBaseUrl, String clientId, String clientSecret,
+                             String refreshToken, HttpClient httpClient) {
         this.fromAddress = fromAddress == null ? "" : fromAddress.trim();
         this.fromName = fromName == null ? "Home Automation" : fromName.trim();
         this.resetBaseUrl = resetBaseUrl == null ? "" : resetBaseUrl.trim();
         this.mailEnabled = mailEnabled;
+        this.clientId = clientId == null ? "" : clientId.trim();
+        this.clientSecret = clientSecret == null ? "" : clientSecret.trim();
+        this.refreshToken = refreshToken == null ? "" : refreshToken.trim();
+        this.httpClient = httpClient;
+
+        if (mailEnabled && (clientId.isBlank() || clientSecret.isBlank() || refreshToken.isBlank())) {
+            throw new IllegalStateException("Gmail API credentials are not configured");
+        }
     }
 
+    /**
+     * Sends a password-reset email to {@code toEmail} containing a single-use reset link.
+     *
+     * @throws IllegalStateException if mail delivery is disabled, misconfigured, or the Gmail API
+     *         call fails. The original exception is preserved as the cause for diagnosis but no
+     *         sensitive data (token, link, credentials) is included in the message or logs.
+     */
     public void sendPasswordResetEmail(String toEmail, String rawToken) {
         if (!mailEnabled) {
             throw new IllegalStateException("Password reset email delivery is not configured");
-        }
-        if (mailSender == null) {
-            throw new IllegalStateException("Mail sender is not configured");
         }
         if (fromAddress.isBlank()) {
             throw new IllegalStateException("Password reset sender is not configured");
@@ -50,18 +114,139 @@ public class PasswordResetMailService {
 
         String link = buildResetLink(rawToken);
         try {
-            MimeMessage message = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
+            // Build the MIME message with plain-text and HTML alternatives.
+            MimeMessage message = new MimeMessage(Session.getInstance(new Properties()));
+            MimeMessageHelper helper = new MimeMessageHelper(message, true,
+                    StandardCharsets.UTF_8.name());
             helper.setFrom(fromAddress, fromName);
             helper.setTo(toEmail);
             helper.setSubject("Reset your Home Automation password");
             helper.setText(buildPlainText(link), buildHtml(link));
-            mailSender.send(message);
-            log.info("Password reset email dispatched to a registered address");
+
+            // Serialize the MIME message and Base64 URL-safe encode it for the Gmail API 'raw' field.
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            message.writeTo(baos);
+            String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(baos.toByteArray());
+
+            // Send via Gmail API (users.messages.send, userId=me).
+            sendRawMessage(raw);
+
+            log.info("Password reset email dispatched via Gmail API to a registered address");
         } catch (Exception e) {
-            // Never include the token or reset link in logs. Log full exception for diagnosis.
-            log.warn("Failed to dispatch password reset email: {}", e.getClass().getName(), e);
+            // Never include the token or reset link in logs. Log sanitized error for diagnosis.
+            log.warn("Failed to dispatch password reset email via Gmail API: {}", sanitizeError(e));
             throw new IllegalStateException("Unable to send password reset email", e);
+        }
+    }
+
+    /**
+     * Sends a Base64URL-encoded raw MIME message via the Gmail API. Obtains a valid access
+     * token (refreshing if needed), retries once with a fresh token if the API returns 401.
+     */
+    private void sendRawMessage(String raw) throws Exception {
+        String token = getAccessToken();
+        HttpResponse<String> response = sendMessageRaw(raw, token);
+
+        if (response.statusCode() == 401) {
+            // Access token may be expired or revoked; force refresh and retry once.
+            token = refreshAccessToken(true);
+            response = sendMessageRaw(raw, token);
+        }
+
+        if (response.statusCode() >= 400) {
+            throw new IllegalStateException("Gmail API returned HTTP " + response.statusCode()
+                    + ": " + sanitizeResponseBody(response.body()));
+        }
+    }
+
+    private HttpResponse<String> sendMessageRaw(String raw, String accessToken) throws Exception {
+        String jsonBody = "{\"raw\":\"" + raw + "\"}";
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(GMAIL_API_SEND_URL))
+                .header("Authorization", "Bearer " + accessToken)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                .timeout(java.time.Duration.ofSeconds(30))
+                .build();
+        return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * Returns a valid access token, refreshing from the refresh token if expired or missing.
+     * {@code forceRefresh} bypasses the cache and always obtains a new token.
+     */
+    private synchronized String getAccessToken() throws Exception {
+        if (accessToken != null && System.currentTimeMillis() < accessTokenExpiresAtEpochMs - 60_000) {
+            return accessToken;
+        }
+        return refreshAccessToken(false);
+    }
+
+    private synchronized String refreshAccessToken(boolean force) throws Exception {
+        if (!force && accessToken != null && System.currentTimeMillis() < accessTokenExpiresAtEpochMs - 60_000) {
+            return accessToken;
+        }
+
+        String form = "client_id=" + urlEncode(clientId)
+                + "&client_secret=" + urlEncode(clientSecret)
+                + "&refresh_token=" + urlEncode(refreshToken)
+                + "&grant_type=" + urlEncode(GRANT_TYPE_REFRESH_TOKEN);
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(OAUTH2_TOKEN_URL))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(form))
+                .timeout(java.time.Duration.ofSeconds(30))
+                .build();
+
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() >= 400) {
+            throw new IllegalStateException("OAuth2 token refresh failed: HTTP "
+                    + response.statusCode() + " " + sanitizeResponseBody(response.body()));
+        }
+
+        String body = response.body();
+        String newAccessToken = extractJsonField(body, "access_token");
+        long expiresIn = extractExpiresIn(body);
+        long now = System.currentTimeMillis();
+        accessToken = newAccessToken;
+        accessTokenExpiresAtEpochMs = now + (expiresIn * 1000L);
+
+        log.info("OAuth2 access token refreshed (expires in {}s)", expiresIn);
+        return newAccessToken;
+    }
+
+    // ------------------------------------------------------------------
+    // JSON field extraction (minimal, no extra dependency)
+    // ------------------------------------------------------------------
+
+    private static String extractJsonField(String json, String field) {
+        if (json == null) return null;
+        String pattern = "\"" + field + "\"\\s*:\\s*\"";
+        int idx = json.indexOf(pattern);
+        if (idx < 0) return null;
+        int start = idx + pattern.length();
+        int end = json.indexOf('"', start);
+        if (end < 0) return null;
+        return json.substring(start, end);
+    }
+
+    private static long extractExpiresIn(String json) {
+        if (json == null) return 3600L;
+        String pattern = "\"expires_in\"\\s*:\\s*";
+        int idx = json.indexOf(pattern);
+        if (idx < 0) return 3600L;
+        int start = idx + pattern.length();
+        int end = start;
+        while (end < json.length() && Character.isDigit(json.charAt(end))) {
+            end++;
+        }
+        if (end == start) return 3600L;
+        try {
+            return Long.parseLong(json.substring(start, end));
+        } catch (NumberFormatException e) {
+            return 3600L;
         }
     }
 
@@ -111,5 +296,29 @@ public class PasswordResetMailService {
         if (value == null) return "";
         return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                 .replace("\"", "&quot;").replace("'", "&#39;");
+    }
+
+    /**
+     * Produces a safe diagnostic string for a throwable. Includes the HTTP status code when
+     * available. Truncates long messages. Never includes tokens, links, or credentials.
+     */
+    private static String sanitizeError(Throwable e) {
+        StringBuilder sb = new StringBuilder(e.getClass().getName());
+        if (e.getMessage() != null) {
+            String msg = e.getMessage();
+            if (msg.length() > 500) {
+                msg = msg.substring(0, 500) + "...";
+            }
+            sb.append(" message=").append(msg);
+        }
+        return sb.toString();
+    }
+
+    private static String sanitizeResponseBody(String body) {
+        if (body == null) return "";
+        if (body.length() > 500) {
+            body = body.substring(0, 500) + "...";
+        }
+        return body;
     }
 }
