@@ -51,7 +51,7 @@ public class PasswordResetMailService {
         String link = buildResetLink(rawToken);
         try {
             MimeMessage message = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, MimeMessageHelper.MULTIPART_MODE_NO, StandardCharsets.UTF_8.name());
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
             helper.setFrom(fromAddress, fromName);
             helper.setTo(toEmail);
             helper.setSubject("Reset your Home Automation password");
