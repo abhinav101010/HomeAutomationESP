@@ -150,14 +150,16 @@ public class PasswordResetMailService {
         HttpResponse<String> response = sendMessageRaw(raw, token);
 
         if (response.statusCode() == 401) {
-            // Access token may be expired or revoked; force refresh and retry once.
+            // Access token may be expired, revoked, or lack required scopes.
+            log.warn("Gmail API returned 401 authError for send; refreshing token and retrying: {}",
+                    parseGoogleError(response.body()));
             token = refreshAccessToken(true);
             response = sendMessageRaw(raw, token);
         }
 
         if (response.statusCode() >= 400) {
             throw new IllegalStateException("Gmail API returned HTTP " + response.statusCode()
-                    + ": " + sanitizeResponseBody(response.body()));
+                    + ": " + parseGoogleError(response.body()));
         }
     }
 
@@ -205,11 +207,16 @@ public class PasswordResetMailService {
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() >= 400) {
             throw new IllegalStateException("OAuth2 token refresh failed: HTTP "
-                    + response.statusCode() + " " + sanitizeResponseBody(response.body()));
+                    + response.statusCode() + " " + parseGoogleError(response.body()));
         }
 
         String body = response.body();
         String newAccessToken = extractJsonField(body, "access_token");
+        if (newAccessToken == null || newAccessToken.isBlank()) {
+            // Do not log the token value or request body; just report the extraction failure.
+            throw new IllegalStateException(
+                    "OAuth2 token refresh did not return an access_token");
+        }
         long expiresIn = extractExpiresIn(body);
         long now = System.currentTimeMillis();
         accessToken = newAccessToken;
@@ -225,10 +232,12 @@ public class PasswordResetMailService {
 
     private static String extractJsonField(String json, String field) {
         if (json == null) return null;
-        String pattern = "\"" + field + "\"\\s*:\\s*\"";
-        int idx = json.indexOf(pattern);
-        if (idx < 0) return null;
-        int start = idx + pattern.length();
+        // Use regex so \s* matches optional whitespace in the JSON (indexOf is literal only).
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"" + java.util.regex.Pattern.quote(field) + "\"\\s*:\\s*\"")
+                .matcher(json);
+        if (!m.find()) return null;
+        int start = m.end();
         int end = json.indexOf('"', start);
         if (end < 0) return null;
         return json.substring(start, end);
@@ -236,10 +245,11 @@ public class PasswordResetMailService {
 
     private static long extractExpiresIn(String json) {
         if (json == null) return 3600L;
-        String pattern = "\"expires_in\"\\s*:\\s*";
-        int idx = json.indexOf(pattern);
-        if (idx < 0) return 3600L;
-        int start = idx + pattern.length();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"expires_in\"\\s*:\\s*")
+                .matcher(json);
+        if (!m.find()) return 3600L;
+        int start = m.end();
         int end = start;
         while (end < json.length() && Character.isDigit(json.charAt(end))) {
             end++;
@@ -322,5 +332,43 @@ public class PasswordResetMailService {
             body = body.substring(0, 500) + "...";
         }
         return body;
+    }
+
+    /**
+     * Parses a Google API error JSON body and produces a compact diagnostic string containing
+     * {@code error.status}, {@code error.message}, and each {@code error.errors[].reason}.
+     * Never includes tokens, links, or credentials.
+     */
+    private static String parseGoogleError(String body) {
+        if (body == null || body.isBlank()) return "empty response body";
+        try {
+            String errorStatus = extractJsonField(body, "status");
+            String errorMsg = extractJsonField(body, "message");
+            String reasons = extractErrorReasons(body);
+            StringBuilder sb = new StringBuilder();
+            if (errorStatus != null) sb.append("status=").append(errorStatus).append(" ");
+            if (errorMsg != null) sb.append("message=").append(errorMsg).append(" ");
+            if (!reasons.isBlank()) sb.append("reasons=[").append(reasons).append("] ");
+            String result = sb.toString().trim();
+            return result.isEmpty() ? sanitizeResponseBody(body) : result;
+        } catch (Exception e) {
+            return "non-JSON error response: " + sanitizeResponseBody(body);
+        }
+    }
+
+    private static String extractErrorReasons(String body) {
+        // Google errors: {"error":{"errors":[{"reason":"..."},...]}}
+        // Use regex to match optional whitespace around the colon.
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"reason\"\\s*:\\s*\"([^\"]*)\"")
+                .matcher(body);
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        while (m.find() && count < 5) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append(m.group(1));
+            count++;
+        }
+        return sb.toString();
     }
 }

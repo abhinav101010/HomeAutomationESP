@@ -311,6 +311,162 @@ class PasswordResetMailServiceTest {
     }
 
     // ------------------------------------------------------------------
+    // OAuth2 token extraction (null / malformed responses)
+    // ------------------------------------------------------------------
+
+    @Test
+    void oauth2TokenMissingAccessTokenThrows() throws Exception {
+        HttpClient httpClient = mockHttpClient("{\"expires_in\":3600}", 200, "{}");
+        when(httpClient.send(any(HttpRequest.class), any())).thenAnswer(inv -> {
+            HttpRequest request = inv.getArgument(0);
+            HttpResponse<String> response = mock(HttpResponse.class);
+            if (request.uri().toString().contains("oauth2.googleapis.com/token")) {
+                when(response.statusCode()).thenReturn(200);
+                when(response.body()).thenReturn("{\"expires_in\":3600,\"token_type\":\"Bearer\"}");
+            } else {
+                when(response.statusCode()).thenReturn(200);
+                when(response.body()).thenReturn("{}");
+            }
+            return response;
+        });
+
+        PasswordResetMailService service = newService(httpClient);
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> service.sendPasswordResetEmail(TO_EMAIL, "test-token"));
+        assertTrue(ex.getCause().getMessage().contains("did not return an access_token"),
+                "Expected missing-token error, got: " + ex.getCause().getMessage());
+    }
+
+    @Test
+    void oauth2TokenNullResponseThrows() throws Exception {
+        HttpClient httpClient = mock(HttpClient.class);
+        when(httpClient.send(any(HttpRequest.class), any())).thenAnswer(inv -> {
+            HttpRequest request = inv.getArgument(0);
+            HttpResponse<String> response = mock(HttpResponse.class);
+            if (request.uri().toString().contains("oauth2.googleapis.com/token")) {
+                when(response.statusCode()).thenReturn(200);
+                when(response.body()).thenReturn(null);
+            } else {
+                when(response.statusCode()).thenReturn(200);
+                when(response.body()).thenReturn("{}");
+            }
+            return response;
+        });
+
+        PasswordResetMailService service = newService(httpClient);
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> service.sendPasswordResetEmail(TO_EMAIL, "test-token"));
+        assertTrue(ex.getCause().getMessage().contains("did not return an access_token"),
+                "Expected missing-token error for null body");
+    }
+
+    // ------------------------------------------------------------------
+    // Gmail API 401 authError with improved error logging
+    // ------------------------------------------------------------------
+
+    @Test
+    void gmailApi401AuthErrorIncludesParsedReason() throws Exception {
+        HttpClient httpClient = mock(HttpClient.class);
+        java.util.concurrent.atomic.AtomicInteger gmailSendCount =
+                new java.util.concurrent.atomic.AtomicInteger();
+        when(httpClient.send(any(HttpRequest.class), any())).thenAnswer(inv -> {
+            HttpRequest request = inv.getArgument(0);
+            HttpResponse<String> response = mock(HttpResponse.class);
+            String uri = request.uri().toString();
+            if (uri.contains("oauth2.googleapis.com/token")) {
+                when(response.statusCode()).thenReturn(200);
+                when(response.body()).thenReturn(
+                        "{\"access_token\":\"ya29.access\",\"expires_in\":3600,\"token_type\":\"Bearer\"}");
+            } else if (uri.contains("gmail.googleapis.com")) {
+                int c = gmailSendCount.incrementAndGet();
+                if (c == 1) {
+                    when(response.statusCode()).thenReturn(401);
+                    when(response.body()).thenReturn(
+                            "{\"error\":{\"code\":401,\"status\":\"UNAUTHENTICATED\","
+                            + "\"message\":\"Request had invalid authentication credentials.\","
+                            + "\"errors\":[{\"reason\":\"authError\",\"domain\":\"global\"}]}}");
+                } else {
+                    when(response.statusCode()).thenReturn(200);
+                    when(response.body()).thenReturn("{\"id\":\"msg123\"}");
+                }
+            }
+            return response;
+        });
+
+        PasswordResetMailService service = newService(httpClient);
+        service.sendPasswordResetEmail(TO_EMAIL, "test-token");
+
+        // Should have retried after refresh and eventually succeeded.
+        verify(httpClient, times(4)).send(any(HttpRequest.class), any());
+    }
+
+    @Test
+    void gmailApi401AuthErrorStillThrowsAfterSecondRetry() throws Exception {
+        HttpClient httpClient = mock(HttpClient.class);
+        when(httpClient.send(any(HttpRequest.class), any())).thenAnswer(inv -> {
+            HttpRequest request = inv.getArgument(0);
+            HttpResponse<String> response = mock(HttpResponse.class);
+            String uri = request.uri().toString();
+            if (uri.contains("oauth2.googleapis.com/token")) {
+                when(response.statusCode()).thenReturn(200);
+                when(response.body()).thenReturn(
+                        "{\"access_token\":\"ya29.access\",\"expires_in\":3600,\"token_type\":\"Bearer\"}");
+            } else if (uri.contains("gmail.googleapis.com")) {
+                when(response.statusCode()).thenReturn(401);
+                when(response.body()).thenReturn(
+                        "{\"error\":{\"code\":401,\"status\":\"UNAUTHENTICATED\","
+                        + "\"message\":\"Request had invalid authentication credentials.\","
+                        + "\"errors\":[{\"reason\":\"authError\",\"domain\":\"global\"}]}}");
+            }
+            return response;
+        });
+
+        PasswordResetMailService service = newService(httpClient);
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> service.sendPasswordResetEmail(TO_EMAIL, "test-token"));
+        // The exception message (cause) should include the parsed authError reason.
+        assertTrue(ex.getCause().getMessage().contains("authError"),
+                "Expected authError reason in error, got: " + ex.getCause().getMessage());
+        assertTrue(ex.getCause().getMessage().contains("UNAUTHENTICATED"),
+                "Expected status in error, got: " + ex.getCause().getMessage());
+    }
+
+    // ------------------------------------------------------------------
+    // Authorization header verification
+    // ------------------------------------------------------------------
+
+    @Test
+    void gmailApiAuthorizationHeaderUsesAccessToken() throws Exception {
+        HttpClient httpClient = mock(HttpClient.class);
+        final java.util.List<String> authHeaders = new java.util.ArrayList<>();
+        when(httpClient.send(any(HttpRequest.class), any())).thenAnswer(inv -> {
+            HttpRequest request = inv.getArgument(0);
+            HttpResponse<String> response = mock(HttpResponse.class);
+            String uri = request.uri().toString();
+            if (uri.contains("oauth2.googleapis.com/token")) {
+                when(response.statusCode()).thenReturn(200);
+                when(response.body()).thenReturn(
+                        "{\"access_token\":\"ya29.TEST_TOKEN_123\",\"expires_in\":3600,\"token_type\":\"Bearer\"}");
+            } else if (uri.contains("gmail.googleapis.com")) {
+                authHeaders.add(request.headers().firstValue("Authorization").orElse("MISSING"));
+                when(response.statusCode()).thenReturn(200);
+                when(response.body()).thenReturn("{\"id\":\"msg123\"}");
+            }
+            return response;
+        });
+
+        PasswordResetMailService service = newService(httpClient);
+        service.sendPasswordResetEmail(TO_EMAIL, "test-token");
+
+        verify(httpClient, times(2)).send(any(HttpRequest.class), any());
+        assertEquals(1, authHeaders.size());
+        assertEquals("Bearer ya29.TEST_TOKEN_123", authHeaders.get(0));
+    }
+
+    // ------------------------------------------------------------------
     // Reset link
     // ------------------------------------------------------------------
 
