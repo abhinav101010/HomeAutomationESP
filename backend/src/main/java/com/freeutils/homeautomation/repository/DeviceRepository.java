@@ -12,6 +12,7 @@ import java.util.Optional;
 
 public interface DeviceRepository extends JpaRepository<Device, Long> {
     List<Device> findByOwnerIdOrderByIdDesc(Long ownerId);
+    List<Device> findByIdInAndOwnerId(List<Long> ids, Long ownerId);
     Optional<Device> findByIdAndOwnerId(Long id, Long ownerId);
     Optional<Device> findByUniqueId(String uniqueId);
     boolean existsByUniqueId(String uniqueId);

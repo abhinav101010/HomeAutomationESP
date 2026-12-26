@@ -28,6 +28,10 @@
             android:exported="false"
             android:parentActivityName=".HomeActivity" />
         <activity
+            android:name=".SchedulerFormActivity"
+            android:exported="false"
+            android:parentActivityName=".HomeActivity" />
+        <activity
             android:name=".ForgotPasswordActivity"
             android:exported="false"
             android:parentActivityName=".LoginActivity" />

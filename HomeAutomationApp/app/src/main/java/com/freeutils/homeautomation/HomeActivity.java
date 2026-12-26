@@ -17,6 +17,7 @@ import com.freeutils.homeautomation.repository.AuthRepository;
 import com.freeutils.homeautomation.ui.AllDevicesFragment;
 import com.freeutils.homeautomation.ui.HomeFragment;
 import com.freeutils.homeautomation.ui.MainNavigationHost;
+import com.freeutils.homeautomation.ui.SchedulerFragment;
 import com.freeutils.homeautomation.util.EdgeToEdgeHelper;
 import com.freeutils.homeautomation.util.SessionManager;
 import com.google.android.material.appbar.MaterialToolbar;
@@ -28,6 +29,7 @@ public class HomeActivity extends AppCompatActivity implements MainNavigationHos
 
     private static final String TAG_HOME = "home";
     private static final String TAG_ALL_DEVICES = "all_devices";
+    private static final String TAG_SCHEDULERS = "schedulers";
 
     private SessionManager sessionManager;
     private AuthRepository authRepository;
@@ -93,6 +95,8 @@ public class HomeActivity extends AppCompatActivity implements MainNavigationHos
             showHome();
         } else if (id == R.id.nav_all_devices) {
             showAllDevices();
+        } else if (id == R.id.nav_schedulers) {
+            showSchedulers();
         } else if (id == R.id.nav_add_device) {
             openAddDevice();
         } else if (id == R.id.nav_change_password) {
@@ -131,11 +135,27 @@ public class HomeActivity extends AppCompatActivity implements MainNavigationHos
         navigationView.setCheckedItem(R.id.nav_all_devices);
     }
 
+    private void showSchedulers() {
+        Fragment current = getSupportFragmentManager().findFragmentById(R.id.contentFrame);
+        if (current instanceof SchedulerFragment) {
+            return;
+        }
+        getSupportFragmentManager().beginTransaction()
+                .replace(R.id.contentFrame, new SchedulerFragment(), TAG_SCHEDULERS)
+                .addToBackStack(TAG_SCHEDULERS)
+                .commit();
+        toolbar.setTitle(R.string.schedulers);
+        navigationView.setCheckedItem(R.id.nav_schedulers);
+    }
+
     private void syncDrawerSelection() {
         Fragment current = getSupportFragmentManager().findFragmentById(R.id.contentFrame);
         if (current instanceof AllDevicesFragment) {
             toolbar.setTitle(R.string.all_devices);
             navigationView.setCheckedItem(R.id.nav_all_devices);
+        } else if (current instanceof SchedulerFragment) {
+            toolbar.setTitle(R.string.schedulers);
+            navigationView.setCheckedItem(R.id.nav_schedulers);
         } else {
             toolbar.setTitle(R.string.home);
             navigationView.setCheckedItem(R.id.nav_home);

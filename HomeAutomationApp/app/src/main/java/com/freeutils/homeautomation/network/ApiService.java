@@ -1,12 +1,17 @@
 package com.freeutils.homeautomation.network;
 
 import com.freeutils.homeautomation.model.Device;
+import com.freeutils.homeautomation.model.Scheduler;
+import com.freeutils.homeautomation.model.SchedulerExecutionHistory;
 import com.freeutils.homeautomation.network.dto.AuthResponse;
 import com.freeutils.homeautomation.network.dto.DeviceRequest;
 import com.freeutils.homeautomation.network.dto.DeviceStatusRequest;
 import com.freeutils.homeautomation.network.dto.DeviceUpdateRequest;
 import com.freeutils.homeautomation.network.dto.LoginRequest;
 import com.freeutils.homeautomation.network.dto.RegisterRequest;
+import com.freeutils.homeautomation.network.dto.SchedulerReactivateRequest;
+import com.freeutils.homeautomation.network.dto.SchedulerRequest;
+import com.freeutils.homeautomation.network.dto.SchedulerStatusRequest;
 
 import com.freeutils.homeautomation.network.dto.ChangePasswordRequest;
 import com.freeutils.homeautomation.network.dto.ForgotPasswordRequest;
@@ -63,4 +68,32 @@ public interface ApiService {
 
     @POST("api/devices/{id}/relays")
     Call<ApiResponse<Object>> sendRelayCommand(@Path("id") long id, @Body com.freeutils.homeautomation.network.dto.RelayCommandRequest request);
+
+    // ------------------------------------------------------------------
+    // Schedulers
+    // ------------------------------------------------------------------
+
+    @GET("api/schedulers")
+    Call<ApiResponse<List<Scheduler>>> getSchedulers();
+
+    @GET("api/schedulers/{id}")
+    Call<ApiResponse<Scheduler>> getScheduler(@Path("id") long id);
+
+    @POST("api/schedulers")
+    Call<ApiResponse<Scheduler>> createScheduler(@Body SchedulerRequest request);
+
+    @PUT("api/schedulers/{id}")
+    Call<ApiResponse<Scheduler>> updateScheduler(@Path("id") long id, @Body SchedulerRequest request);
+
+    @DELETE("api/schedulers/{id}")
+    Call<ApiResponse<Void>> deleteScheduler(@Path("id") long id);
+
+    @PATCH("api/schedulers/{id}/status")
+    Call<ApiResponse<Scheduler>> setSchedulerEnabled(@Path("id") long id, @Body SchedulerStatusRequest request);
+
+    @PATCH("api/schedulers/{id}/reactivate")
+    Call<ApiResponse<Scheduler>> reactivateScheduler(@Path("id") long id, @Body SchedulerReactivateRequest request);
+
+    @GET("api/schedulers/{id}/history")
+    Call<ApiResponse<List<SchedulerExecutionHistory>>> getSchedulerHistory(@Path("id") long id);
 }

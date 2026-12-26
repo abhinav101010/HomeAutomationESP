@@ -9,6 +9,10 @@
             android:id="@+id/nav_all_devices"
             android:icon="@drawable/ic_devices_24"
             android:title="@string/all_devices" />
+        <item
+            android:id="@+id/nav_schedulers"
+            android:icon="@drawable/ic_schedule_24"
+            android:title="@string/schedulers" />
     </group>
 
     <item
