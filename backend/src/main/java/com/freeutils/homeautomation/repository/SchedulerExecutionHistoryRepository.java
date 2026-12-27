@@ -2,6 +2,7 @@ package com.freeutils.homeautomation.repository;
 
 import com.freeutils.homeautomation.entity.SchedulerExecutionHistory;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -16,4 +17,8 @@ public interface SchedulerExecutionHistoryRepository extends JpaRepository<Sched
     List<SchedulerExecutionHistory> findBySchedulerIdOrderByIdDesc(Long schedulerId);
 
     List<SchedulerExecutionHistory> findByOccurrenceAtBeforeAndExecutedAtIsNull(Instant before);
+
+    @Modifying
+    @Query("delete from SchedulerExecutionHistory h where h.scheduler.id = :id")
+    void deleteBySchedulerId(@Param("id") Long id);
 }

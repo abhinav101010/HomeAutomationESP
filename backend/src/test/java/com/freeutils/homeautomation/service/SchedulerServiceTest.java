@@ -9,7 +9,6 @@ import com.freeutils.homeautomation.entity.Scheduler;
 import com.freeutils.homeautomation.entity.SchedulerDevice;
 import com.freeutils.homeautomation.entity.Scheduler.RepeatType;
 import com.freeutils.homeautomation.exception.BadRequestException;
-import com.freeutils.homeautomation.exception.ConflictException;
 import com.freeutils.homeautomation.exception.ResourceNotFoundException;
 import com.freeutils.homeautomation.repository.DeviceRepository;
 import com.freeutils.homeautomation.repository.SchedulerDeviceRepository;
@@ -267,19 +266,25 @@ class SchedulerServiceTest {
     // ------------------------------------------------------------------
 
     @Test
-    void enableCompletedOnceThrowsConflict() {
+    void enableCompletedOnceReactivatesForNextOccurrence() {
         Scheduler s = new Scheduler();
         s.setId(5L);
         s.setUserId(10L);
         s.setRepeatType(RepeatType.ONCE);
+        s.setTime(LocalTime.of(8, 0));
+        s.setTimezone("Asia/Kolkata");
         s.setCompleted(true);
-        s.setNextRunAt(Instant.now().plusSeconds(60));
+        s.setEnabled(false);
+        s.setNextRunAt(Instant.now().minusSeconds(1000)); // past execution
         when(schedulerRepository.findByIdAndUserId(5L, 10L)).thenReturn(java.util.Optional.of(s));
 
         SchedulerStatusRequest req = new SchedulerStatusRequest();
         req.setEnabled(true);
-        assertThrows(ConflictException.class,
-                () -> service.setEnabled(10L, 5L, req));
+        SchedulerResponse resp = service.setEnabled(10L, 5L, req);
+        assertTrue(resp.isEnabled());
+        assertFalse(resp.isCompleted());
+        assertNotNull(resp.getNextRunAt());
+        assertTrue(resp.getNextRunAt().isAfter(Instant.now()));
     }
 
     @Test
@@ -384,4 +389,34 @@ class SchedulerServiceTest {
         verify(schedulerDeviceRepository).deleteBySchedulerId(11L);
         verify(schedulerDeviceRepository, times(2)).save(any(SchedulerDevice.class));
     }
+
+    @Test
+    void deleteRemovesHistoryDevicesAndSchedulerIncludingCompleted() {
+        // A completed (inactive) one-time schedule must still be deletable.
+        Scheduler s = new Scheduler();
+        s.setId(9L);
+        s.setUserId(10L);
+        s.setRepeatType(RepeatType.ONCE);
+        s.setCompleted(true);
+        s.setEnabled(false);
+        s.setNextRunAt(null);
+        when(schedulerRepository.findByIdAndUserId(9L, 10L)).thenReturn(java.util.Optional.of(s));
+
+        service.delete(10L, 9L);
+
+        // Execution history for the schedule is removed first (FK-safe), then devices,
+        // then the scheduler itself. Ownership is enforced by loadOwned.
+        verify(historyRepository).deleteBySchedulerId(9L);
+        verify(schedulerDeviceRepository).deleteBySchedulerId(9L);
+        verify(schedulerRepository).delete(s);
+    }
+
+    @Test
+    void deleteRejectsAnotherUsersScheduler() {
+        when(schedulerRepository.findByIdAndUserId(9L, 10L))
+                .thenReturn(java.util.Optional.empty());
+        assertThrows(ResourceNotFoundException.class, () -> service.delete(10L, 9L));
+        verify(schedulerRepository, never()).delete(any(Scheduler.class));
+    }
+
 }

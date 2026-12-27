@@ -78,11 +78,24 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="14sp" />
 
-            <com.google.android.material.materialswitch.MaterialSwitch
+            <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/switchSchedulerEnabled"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp" />
+                android:layout_marginStart="8dp"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="@dimen/switch_touch_padding"
+                android:track="@drawable/switch_track"
+                android:thumb="@drawable/switch_thumb"
+                app:trackTint="@color/switch_track_tint"
+                app:thumbTint="@color/switch_thumb_tint"
+                app:switchMinWidth="@dimen/switch_track_width"
+                android:text=""
+                android:textOn=""
+                android:textOff="" />
 
             <Space
                 android:layout_width="0dp"
@@ -91,36 +104,40 @@
 
             <ImageButton
                 android:id="@+id/btnReactivateScheduler"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/reactivate"
                 android:src="@drawable/ic_react_24"
+                android:tint="?attr/colorOnSurface"
                 android:visibility="gone" />
 
             <ImageButton
                 android:id="@+id/btnHistoryScheduler"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/scheduler_history_title"
-                android:src="@drawable/ic_history_24" />
+                android:src="@drawable/ic_history_24"
+                android:tint="?attr/colorOnSurface" />
 
             <ImageButton
                 android:id="@+id/btnEditScheduler"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/edit"
-                android:src="@drawable/ic_edit_24" />
+                android:contentDescription="@string/edit_schedule"
+                android:src="@drawable/ic_edit_24"
+                android:tint="?attr/colorOnSurface" />
 
             <ImageButton
                 android:id="@+id/btnDeleteScheduler"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/delete"
-                android:src="@drawable/ic_delete_24" />
+                android:contentDescription="@string/delete_schedule"
+                android:src="@drawable/ic_delete_24"
+                android:tint="?attr/colorOnSurface" />
         </LinearLayout>
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

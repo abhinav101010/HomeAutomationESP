@@ -34,6 +34,15 @@
             android:text="@string/deselect_all" />
     </LinearLayout>
 
+    <ProgressBar
+        android:id="@+id/dialogDeviceProgress"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_marginTop="12dp"
+        android:indeterminateTint="@color/primary"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/textDeviceEmpty"
         android:layout_width="match_parent"

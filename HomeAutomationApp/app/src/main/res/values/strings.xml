@@ -74,6 +74,8 @@
     <string name="save_scheduler">Save Schedule</string>
     <string name="scheduler_name">Schedule name</string>
     <string name="no_schedulers">No schedules yet. Use the + button to create one.</string>
+    <string name="edit_schedule">Edit schedule</string>
+    <string name="delete_schedule">Delete schedule</string>
     <string name="delete_scheduler_title">Delete schedule?</string>
     <string name="delete_scheduler_message">Delete \'%1$s\'? This cannot be undone.</string>
     <string name="scheduler_deleted">Schedule deleted</string>
@@ -95,10 +97,10 @@
     <string name="repeat_custom">Custom days</string>
     <string name="repeat_days">Repeat days</string>
     <string name="relay_states">Relay states</string>
-    <string name="relay_d1">D1</string>
-    <string name="relay_d4">D4</string>
-    <string name="relay_d6">D6</string>
-    <string name="relay_d7">D7</string>
+    <string name="relay_d1">Switch 1</string>
+    <string name="relay_d4">Switch 2</string>
+    <string name="relay_d6">Switch 3</string>
+    <string name="relay_d7">Switch 4</string>
     <string name="devices">Devices</string>
     <string name="select_devices">Select devices</string>
     <string name="select_all">Select All</string>
@@ -107,6 +109,8 @@
     <string name="selected_devices_count">%1$d device(s) selected</string>
     <string name="no_devices_selected">No devices selected</string>
     <string name="enabled">Enabled</string>
+    <string name="status_active">Active</string>
+    <string name="status_inactive">Inactive</string>
     <string name="timezone_label">Time zone: %1$s</string>
     <string name="scheduler_name_required">Schedule name is required</string>
     <string name="date_required">Date is required for one-time schedules</string>

@@ -13,7 +13,6 @@ import com.freeutils.homeautomation.entity.SchedulerDevice;
 import com.freeutils.homeautomation.entity.SchedulerExecutionHistory;
 import com.freeutils.homeautomation.entity.Scheduler.RepeatType;
 import com.freeutils.homeautomation.exception.BadRequestException;
-import com.freeutils.homeautomation.exception.ConflictException;
 import com.freeutils.homeautomation.exception.ResourceNotFoundException;
 import com.freeutils.homeautomation.repository.DeviceRepository;
 import com.freeutils.homeautomation.repository.SchedulerDeviceRepository;
@@ -80,6 +79,9 @@ public class SchedulerService {
         if (s.getRepeatType() == RepeatType.ONCE && !s.getNextRunAt().isAfter(Instant.now())) {
             throw new BadRequestException("One-time schedule must be in the future");
         }
+        if (s.getRepeatType() == RepeatType.ONCE) {
+            s.setCompleted(false);
+        }
         Scheduler saved = schedulerRepository.save(s);
         for (Long deviceId : deviceIds) {
             schedulerDeviceRepository.save(newSchedulerDevice(saved, deviceId));
@@ -97,6 +99,9 @@ public class SchedulerService {
         if (s.getRepeatType() == RepeatType.ONCE && !s.getNextRunAt().isAfter(Instant.now())) {
             throw new BadRequestException("One-time schedule must be in the future");
         }
+        if (s.getRepeatType() == RepeatType.ONCE) {
+            s.setCompleted(false);
+        }
         schedulerDeviceRepository.deleteBySchedulerId(schedulerId);
         for (Long deviceId : deviceIds) {
             schedulerDeviceRepository.save(newSchedulerDevice(s, deviceId));
@@ -107,6 +112,7 @@ public class SchedulerService {
     @Transactional
     public void delete(Long ownerId, Long schedulerId) {
         Scheduler s = loadOwned(ownerId, schedulerId);
+        historyRepository.deleteBySchedulerId(schedulerId);
         schedulerDeviceRepository.deleteBySchedulerId(schedulerId);
         schedulerRepository.delete(s);
     }
@@ -152,16 +158,43 @@ public class SchedulerService {
     public SchedulerResponse setEnabled(Long ownerId, Long schedulerId, SchedulerStatusRequest request) {
         Scheduler s = loadOwned(ownerId, schedulerId);
         boolean enabled = Boolean.TRUE.equals(request.getEnabled());
+        Instant now = Instant.now();
         if (enabled) {
-            if (s.isCompleted() && s.getRepeatType() == RepeatType.ONCE) {
-                throw new ConflictException("Completed one-time schedule must be reactivated first");
-            }
-            if (s.getNextRunAt() == null || s.getNextRunAt().isBefore(Instant.now())) {
-                s.setNextRunAt(computeNextRunAt(s, Instant.now()));
+            if (s.getRepeatType() == RepeatType.ONCE) {
+                // Re-activating a one-time schedule: schedule its next single future
+                // occurrence (today if the configured time has not passed, else tomorrow).
+                // A previously-executed one-time schedule can be activated again for a
+                // new single occurrence; clear the internal completed flag.
+                if (s.getNextRunAt() == null || !s.getNextRunAt().isAfter(now)) {
+                    s.setNextRunAt(computeNextOneTimeRunAt(s, now));
+                }
+                s.setCompleted(false);
+            } else {
+                if (s.getNextRunAt() == null || s.getNextRunAt().isBefore(now)) {
+                    s.setNextRunAt(computeNextRunAt(s, now));
+                }
             }
         }
         s.setEnabled(enabled);
         return toResponse(s);
+    }
+
+    /**
+     * Computes the next future occurrence of a one-time schedule's configured time.
+     * Runs today if the time has not yet passed in the scheduler's timezone, otherwise
+     * tomorrow. Updates {@code s_date} to the chosen date so it displays correctly.
+     */
+    private Instant computeNextOneTimeRunAt(Scheduler s, Instant after) {
+        ZoneId zone = resolveZone(s.getTimezone());
+        ZonedDateTime afterZ = after.atZone(zone);
+        LocalDate d = afterZ.toLocalDate();
+        LocalDateTime cand = LocalDateTime.of(d, s.getTime());
+        if (!cand.atZone(zone).toInstant().isAfter(after)) {
+            cand = cand.plusDays(1);
+            d = cand.toLocalDate();
+        }
+        s.setDate(d);
+        return cand.atZone(zone).toInstant();
     }
 
     @Transactional

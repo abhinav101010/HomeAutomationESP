@@ -28,7 +28,7 @@ import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.button.MaterialButton;
-import com.google.android.material.materialswitch.MaterialSwitch;
+import com.google.android.material.switchmaterial.SwitchMaterial;
 import com.google.android.material.textfield.TextInputEditText;
 
 import java.util.ArrayList;
@@ -53,14 +53,15 @@ public class SchedulerFormActivity extends AppCompatActivity {
     private TextView textTitle;
     private View progress;
     private ChipGroup chipGroupDays;
-    private MaterialSwitch switchEnabled;
-    private final MaterialSwitch[] relaySwitches = new MaterialSwitch[4];
+    private SwitchMaterial switchEnabled;
+    private final SwitchMaterial[] relaySwitches = new SwitchMaterial[4];
 
     private SchedulerRepository schedulerRepository;
     private DeviceRepository deviceRepository;
     private Scheduler existingScheduler;
 
     private final Set<Long> selectedDeviceIds = new LinkedHashSet<>();
+    private final java.util.Map<Long, String> deviceNameById = new java.util.HashMap<>();
     private String selectedDate;
     private String selectedTime = "07:00:00";
     private boolean dirty;
@@ -106,6 +107,24 @@ public class SchedulerFormActivity extends AppCompatActivity {
 
         prefill();
         bindListeners();
+
+        // Populate device names so selected devices render by name (edit + create).
+        deviceRepository.getDevices(new ApiCallback<List<Device>>() {
+            @Override
+            public void onSuccess(List<Device> result) {
+                if (isFinishing()) return;
+                if (result == null) return;
+                for (Device d : result) {
+                    deviceNameById.put(d.getId(), d.getName() == null ? "Device " + d.getId() : d.getName());
+                }
+                updateSelectedDevicesLabel();
+            }
+
+            @Override
+            public void onError(String message) {
+                // Non-fatal: labels fall back to "Device <id>".
+            }
+        });
 
         backCallback = new OnBackPressedCallback(true) {
             @Override
@@ -246,7 +265,7 @@ public class SchedulerFormActivity extends AppCompatActivity {
         btnSelectDevices.setOnClickListener(v -> showDeviceSelector());
 
         switchEnabled.setOnCheckedChangeListener((buttonView, isChecked) -> dirty = true);
-        for (MaterialSwitch relay : relaySwitches) {
+        for (SwitchMaterial relay : relaySwitches) {
             relay.setOnCheckedChangeListener((buttonView, isChecked) -> dirty = true);
         }
 
@@ -325,15 +344,21 @@ public class SchedulerFormActivity extends AppCompatActivity {
     private void updateSelectedDevicesLabel() {
         if (selectedDeviceIds.isEmpty()) {
             textSelectedDevices.setText(R.string.no_devices_selected);
-        } else {
-            textSelectedDevices.setText(getString(R.string.selected_devices_count, selectedDeviceIds.size()));
+            return;
         }
+        List<String> names = new ArrayList<>();
+        for (Long id : selectedDeviceIds) {
+            String name = deviceNameById.get(id);
+            names.add(name != null ? name : ("Device " + id));
+        }
+        textSelectedDevices.setText(android.text.TextUtils.join(", ", names));
     }
 
     private void showDeviceSelector() {
         View view = getLayoutInflater().inflate(R.layout.dialog_device_selector, null, false);
         LinearLayout container = view.findViewById(R.id.containerDeviceChecks);
         TextView emptyText = view.findViewById(R.id.textDeviceEmpty);
+        View deviceProgress = view.findViewById(R.id.dialogDeviceProgress);
         MaterialButton btnSelectAll = view.findViewById(R.id.btnSelectAll);
         MaterialButton btnDeselectAll = view.findViewById(R.id.btnDeselectAll);
 
@@ -361,14 +386,28 @@ public class SchedulerFormActivity extends AppCompatActivity {
         btnSelectAll.setOnClickListener(v -> checkAll(container, true));
         btnDeselectAll.setOnClickListener(v -> checkAll(container, false));
 
+        // Loading state: show spinner, hide list/empty until the API responds.
+        container.setVisibility(View.GONE);
+        emptyText.setVisibility(View.GONE);
+        deviceProgress.setVisibility(View.VISIBLE);
+
         deviceRepository.getDevices(new ApiCallback<List<Device>>() {
             @Override
             public void onSuccess(List<Device> result) {
-                if (!isFinishing()) return;
+                if (isFinishing()) return;
+                deviceProgress.setVisibility(View.GONE);
+                container.setVisibility(View.VISIBLE);
                 container.removeAllViews();
-                boolean any = result != null && !result.isEmpty();
-                emptyText.setVisibility(any ? View.GONE : View.VISIBLE);
                 if (result == null) result = new ArrayList<>();
+                for (Device device : result) {
+                    deviceNameById.put(device.getId(),
+                            device.getName() == null ? "Device " + device.getId() : device.getName());
+                }
+                boolean any = !result.isEmpty();
+                emptyText.setVisibility(any ? View.GONE : View.VISIBLE);
+                if (!any) {
+                    emptyText.setText(R.string.no_devices_available);
+                }
                 for (Device device : result) {
                     CheckBox checkBox = new CheckBox(SchedulerFormActivity.this);
                     checkBox.setTag(device.getId());
@@ -383,12 +422,14 @@ public class SchedulerFormActivity extends AppCompatActivity {
                     checkBox.setChecked(selectedDeviceIds.contains(device.getId()));
                     container.addView(checkBox);
                 }
+                updateSelectedDevicesLabel();
             }
 
             @Override
             public void onError(String message) {
-                if (!isFinishing()) return;
-                container.removeAllViews();
+                if (isFinishing()) return;
+                deviceProgress.setVisibility(View.GONE);
+                container.setVisibility(View.GONE);
                 emptyText.setText(message);
                 emptyText.setVisibility(View.VISIBLE);
             }
@@ -512,7 +553,7 @@ public class SchedulerFormActivity extends AppCompatActivity {
 
     private String buildRelayStates() {
         StringBuilder sb = new StringBuilder(4);
-        for (MaterialSwitch relay : relaySwitches) {
+        for (SwitchMaterial relay : relaySwitches) {
             sb.append(relay.isChecked() ? '1' : '0');
         }
         return sb.toString();

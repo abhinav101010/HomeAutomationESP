@@ -41,6 +41,7 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
     private TextView errorView;
     private View progress;
     private SwipeRefreshLayout swipeRefresh;
+    private final java.util.Set<Long> togglingSchedulers = new java.util.HashSet<>();
 
     @Nullable
     @Override
@@ -125,10 +126,6 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
 
     @Override
     public void onEdit(Scheduler scheduler) {
-        if (scheduler.isCompleted() && scheduler.isOnce()) {
-            showReactivateDialog(scheduler);
-            return;
-        }
         android.content.Intent intent = new android.content.Intent(requireContext(), SchedulerFormActivity.class);
         intent.putExtra(SchedulerFormActivity.EXTRA_SCHEDULER, scheduler);
         startActivity(intent);
@@ -177,17 +174,23 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
 
     @Override
     public void onToggleEnabled(Scheduler scheduler, boolean enabled) {
+        if (togglingSchedulers.contains(scheduler.getId())) {
+            return; // prevent duplicate requests from rapid tapping
+        }
+        togglingSchedulers.add(scheduler.getId());
         schedulerRepository.setSchedulerEnabled(scheduler.getId(), enabled,
                 new ApiCallback<Scheduler>() {
                     @Override
                     public void onSuccess(Scheduler result) {
                         if (!isAdded()) return;
+                        togglingSchedulers.remove(scheduler.getId());
                         loadSchedules();
                     }
 
                     @Override
                     public void onError(String message) {
                         if (!isAdded()) return;
+                        togglingSchedulers.remove(scheduler.getId());
                         // Revert the switch to the server-side state.
                         loadSchedules();
                         Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();

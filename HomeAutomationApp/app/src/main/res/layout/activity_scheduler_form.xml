@@ -63,11 +63,17 @@
             android:text="@string/repeat"
             android:textColor="@color/text_secondary" />
 
-        <RadioGroup
-            android:id="@+id/radioRepeat"
+        <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical">
+            android:layout_marginTop="4dp"
+            android:scrollbars="none">
+
+            <RadioGroup
+                android:id="@+id/radioRepeat"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
 
             <RadioButton
                 android:id="@+id/rbRepeatOnce"
@@ -93,6 +99,7 @@
                 android:layout_height="wrap_content"
                 android:text="@string/repeat_custom" />
         </RadioGroup>
+        </HorizontalScrollView>
 
         <LinearLayout
             android:id="@+id/repeatDaysContainer"
@@ -144,10 +151,19 @@
                 android:text="@string/relay_d1"
                 android:textSize="16sp" />
 
-            <com.google.android.material.materialswitch.MaterialSwitch
+            <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/switchRelay1"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content" />
+                android:layout_height="wrap_content"
+                android:padding="@dimen/switch_touch_padding"
+                android:track="@drawable/switch_track"
+                android:thumb="@drawable/switch_thumb"
+                app:trackTint="@color/switch_track_tint"
+                app:thumbTint="@color/switch_thumb_tint"
+                app:switchMinWidth="@dimen/switch_track_width"
+                android:text=""
+                android:textOn=""
+                android:textOff="" />
         </LinearLayout>
 
         <LinearLayout
@@ -163,10 +179,19 @@
                 android:text="@string/relay_d4"
                 android:textSize="16sp" />
 
-            <com.google.android.material.materialswitch.MaterialSwitch
+            <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/switchRelay2"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content" />
+                android:layout_height="wrap_content"
+                android:padding="@dimen/switch_touch_padding"
+                android:track="@drawable/switch_track"
+                android:thumb="@drawable/switch_thumb"
+                app:trackTint="@color/switch_track_tint"
+                app:thumbTint="@color/switch_thumb_tint"
+                app:switchMinWidth="@dimen/switch_track_width"
+                android:text=""
+                android:textOn=""
+                android:textOff="" />
         </LinearLayout>
 
         <LinearLayout
@@ -182,10 +207,19 @@
                 android:text="@string/relay_d6"
                 android:textSize="16sp" />
 
-            <com.google.android.material.materialswitch.MaterialSwitch
+            <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/switchRelay3"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content" />
+                android:layout_height="wrap_content"
+                android:padding="@dimen/switch_touch_padding"
+                android:track="@drawable/switch_track"
+                android:thumb="@drawable/switch_thumb"
+                app:trackTint="@color/switch_track_tint"
+                app:thumbTint="@color/switch_thumb_tint"
+                app:switchMinWidth="@dimen/switch_track_width"
+                android:text=""
+                android:textOn=""
+                android:textOff="" />
         </LinearLayout>
 
         <LinearLayout
@@ -201,10 +235,19 @@
                 android:text="@string/relay_d7"
                 android:textSize="16sp" />
 
-            <com.google.android.material.materialswitch.MaterialSwitch
+            <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/switchRelay4"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content" />
+                android:layout_height="wrap_content"
+                android:padding="@dimen/switch_touch_padding"
+                android:track="@drawable/switch_track"
+                android:thumb="@drawable/switch_thumb"
+                app:trackTint="@color/switch_track_tint"
+                app:thumbTint="@color/switch_thumb_tint"
+                app:switchMinWidth="@dimen/switch_track_width"
+                android:text=""
+                android:textOn=""
+                android:textOff="" />
         </LinearLayout>
 
         <TextView
@@ -243,11 +286,20 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="14sp" />
 
-            <com.google.android.material.materialswitch.MaterialSwitch
+            <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/switchEnabled"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp" />
+                android:layout_marginStart="8dp"
+                android:padding="@dimen/switch_touch_padding"
+                android:track="@drawable/switch_track"
+                android:thumb="@drawable/switch_thumb"
+                app:trackTint="@color/switch_track_tint"
+                app:thumbTint="@color/switch_thumb_tint"
+                app:switchMinWidth="@dimen/switch_track_width"
+                android:text=""
+                android:textOn=""
+                android:textOff="" />
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton

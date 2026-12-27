@@ -4,6 +4,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageButton;
+import com.google.android.material.button.MaterialButton;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -12,7 +13,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.freeutils.homeautomation.R;
 import com.freeutils.homeautomation.model.Scheduler;
-import com.google.android.material.materialswitch.MaterialSwitch;
+import com.google.android.material.switchmaterial.SwitchMaterial;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -71,7 +72,7 @@ public class SchedulerAdapter extends RecyclerView.Adapter<SchedulerAdapter.Sche
         final TextView textSchedule;
         final TextView textNextRun;
         final TextView textRelays;
-        final MaterialSwitch switchEnabled;
+        final SwitchMaterial switchEnabled;
         final ImageButton btnReactivate;
         final ImageButton btnHistory;
         final ImageButton btnEdit;
@@ -94,34 +95,27 @@ public class SchedulerAdapter extends RecyclerView.Adapter<SchedulerAdapter.Sche
         void bind(final Scheduler scheduler) {
             textName.setText(scheduler.getName() == null ? "Schedule" : scheduler.getName());
 
-            String status;
-            int colorRes;
-            if (scheduler.isCompleted()) {
-                status = "Completed";
-                colorRes = R.color.text_secondary;
-            } else if (!scheduler.isEnabled()) {
-                status = "Disabled";
-                colorRes = R.color.text_secondary;
-            } else {
-                status = "Active";
-                colorRes = R.color.status_online;
-            }
-            textStatus.setText(status);
-            textStatus.setTextColor(ContextCompat.getColorStateList(itemView.getContext(), colorRes));
+            boolean enabled = scheduler.isEnabled();
+            textStatus.setText(enabled ? R.string.status_active : R.string.status_inactive);
+            textStatus.setTextColor(ContextCompat.getColorStateList(
+                    itemView.getContext(),
+                    enabled ? R.color.status_online : R.color.text_secondary));
 
             textSchedule.setText(scheduleSummary(scheduler));
             textNextRun.setText(nextRunSummary(scheduler));
             textRelays.setText(relaySummary(scheduler));
 
-            switchEnabled.setChecked(scheduler.isEnabled());
-            switchEnabled.setEnabled(!scheduler.isCompleted());
             switchEnabled.setOnCheckedChangeListener(null);
+            switchEnabled.setChecked(enabled);
+            switchEnabled.setEnabled(true);
+            switchEnabled.setClickable(true);
+            switchEnabled.setFocusable(true);
             switchEnabled.setOnCheckedChangeListener((buttonView, isChecked) ->
                     listener.onToggleEnabled(scheduler, isChecked));
 
-            boolean canReactivate = scheduler.isCompleted() && scheduler.isOnce();
-            btnReactivate.setVisibility(canReactivate ? View.VISIBLE : View.GONE);
-            btnEdit.setVisibility(canReactivate ? View.GONE : View.VISIBLE);
+            boolean isOnce = "ONCE".equals(scheduler.getRepeatType());
+            btnReactivate.setVisibility(isOnce ? View.VISIBLE : View.GONE);
+            btnEdit.setVisibility(View.VISIBLE);
             btnReactivate.setOnClickListener(v -> listener.onReactivate(scheduler));
             btnHistory.setOnClickListener(v -> listener.onHistory(scheduler));
             btnEdit.setOnClickListener(v -> listener.onEdit(scheduler));
@@ -145,11 +139,11 @@ public class SchedulerAdapter extends RecyclerView.Adapter<SchedulerAdapter.Sche
         }
 
         private String nextRunSummary(Scheduler scheduler) {
-            if (scheduler.isCompleted()) {
-                return "Completed";
+            if (!scheduler.isEnabled()) {
+                return "Inactive";
             }
             if (scheduler.getNextRunAt() == null) {
-                return scheduler.isEnabled() ? "No upcoming run" : "Disabled";
+                return "No upcoming run";
             }
             return "Next: " + formatTimestamp(scheduler.getNextRunAt());
         }
@@ -160,7 +154,7 @@ public class SchedulerAdapter extends RecyclerView.Adapter<SchedulerAdapter.Sche
                 return "Relays: -";
             }
             StringBuilder on = new StringBuilder();
-            String[] labels = {"D1", "D4", "D6", "D7"};
+            String[] labels = {"Switch 1", "Switch 2", "Switch 3", "Switch 4"};
             for (int i = 0; i < 4; i++) {
                 if (states.charAt(i) == '1') {
                     if (on.length() > 0) on.append(" \u00b7 ");
