@@ -1,13 +1,9 @@
 package com.freeutils.homeautomation.ui;
 
-import android.app.DatePickerDialog;
-import android.app.TimePickerDialog;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -29,7 +25,6 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.floatingactionbutton.FloatingActionButton;
 
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.List;
 
 /** Schedulers screen: list, add/edit form, delete, enable/disable, reactivate and execution history. */
@@ -163,20 +158,17 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
     }
 
     @Override
-    public void onHistory(Scheduler scheduler) {
-        showHistoryDialog(scheduler);
-    }
-
-    @Override
-    public void onReactivate(Scheduler scheduler) {
-        showReactivateDialog(scheduler);
-    }
-
-    @Override
     public void onToggleEnabled(Scheduler scheduler, boolean enabled) {
         if (togglingSchedulers.contains(scheduler.getId())) {
             return; // prevent duplicate requests from rapid tapping
         }
+
+        // Completed one-time schedules require confirmation before reactivation.
+        if (enabled && scheduler.isCompleted() && scheduler.isOnce()) {
+            showReactivateConfirmation(scheduler);
+            return;
+        }
+
         togglingSchedulers.add(scheduler.getId());
         schedulerRepository.setSchedulerEnabled(scheduler.getId(), enabled,
                 new ApiCallback<Scheduler>() {
@@ -197,6 +189,50 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
                         if (isUnauthorized(message)) navigateToLogin();
                     }
                 });
+    }
+
+    @Override
+    public void onHistory(Scheduler scheduler) {
+        showHistoryDialog(scheduler);
+    }
+
+    /**
+     * Shows a confirmation popup before reactivating a completed one-time schedule.
+     * Confirming enables the schedule; the backend computes the next future occurrence.
+     */
+    private void showReactivateConfirmation(Scheduler scheduler) {
+        new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.reactivate_title)
+                .setMessage(getString(R.string.reactivate_confirm_message, scheduler.getName()))
+                .setNegativeButton(R.string.cancel, (dialog, which) -> {
+                    // Cancel: leave INACTIVE, reload to revert the switch.
+                    loadSchedules();
+                })
+                .setPositiveButton(R.string.reactivate, (dialog, which) -> {
+                    // Confirm: reactivate via the enable API (backend computes next occurrence).
+                    togglingSchedulers.add(scheduler.getId());
+                    schedulerRepository.setSchedulerEnabled(scheduler.getId(), true,
+                            new ApiCallback<Scheduler>() {
+                                @Override
+                                public void onSuccess(Scheduler result) {
+                                    if (!isAdded()) return;
+                                    togglingSchedulers.remove(scheduler.getId());
+                                    loadSchedules();
+                                    Toast.makeText(requireContext(), R.string.scheduler_reactivated,
+                                            Toast.LENGTH_SHORT).show();
+                                }
+
+                                @Override
+                                public void onError(String message) {
+                                    if (!isAdded()) return;
+                                    togglingSchedulers.remove(scheduler.getId());
+                                    loadSchedules();
+                                    Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
+                                    if (isUnauthorized(message)) navigateToLogin();
+                                }
+                            });
+                })
+                .show();
     }
 
     // ------------------------------------------------------------------
@@ -267,146 +303,8 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
     }
 
     // ------------------------------------------------------------------
-    // Reactivate a completed one-time schedule
-    // ------------------------------------------------------------------
-
-    private void showReactivateDialog(Scheduler scheduler) {
-        final String[] date = {scheduler.getDate()};
-        final String[] time = {scheduler.getTime()};
-
-        TextView summary = new TextView(requireContext());
-        summary.setTextSize(16);
-        summary.setPadding(0, 16, 0, 8);
-        updateReactivateSummary(summary, scheduler, date[0], time[0]);
-
-        Button btnDate = new Button(requireContext());
-        btnDate.setText(R.string.choose_date);
-        btnDate.setOnClickListener(v -> new DatePickerDialog(requireContext(),
-                (view, year, month, day) -> {
-                    date[0] = String.format("%04d-%02d-%02d", year, month + 1, day);
-                    updateReactivateSummary(summary, scheduler, date[0], time[0]);
-                }, yearOf(date[0]), monthOf(date[0]), dayOf(date[0])).show());
-
-        Button btnTime = new Button(requireContext());
-        btnTime.setText(R.string.choose_time);
-        btnTime.setOnClickListener(v -> {
-            int[] current = parseTime(time[0]);
-            new TimePickerDialog(requireContext(),
-                    (view, hour, minute) -> time[0] = String.format("%02d:%02d:00", hour, minute),
-                    current[0], current[1], is24HourFormat())
-                    .show();
-        });
-
-        LinearLayout content = new LinearLayout(requireContext());
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(40, 8, 40, 8);
-        TextView info = new TextView(requireContext());
-        info.setTextSize(16);
-        info.setText(getString(R.string.reactivate_message, scheduler.getName()));
-        content.addView(info);
-        content.addView(summary);
-        LinearLayout row = new LinearLayout(requireContext());
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(android.view.Gravity.CENTER);
-        row.addView(btnDate);
-        row.addView(btnTime);
-        content.addView(row);
-
-        new MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.reactivate_title)
-                .setView(content)
-                .setPositiveButton(R.string.reactivate, (dialog, which) ->
-                        reactivate(scheduler, date[0], time[0]))
-                .setNegativeButton(R.string.cancel, null)
-                .show();
-    }
-
-    private void updateReactivateSummary(TextView summary, Scheduler scheduler, String date, String time) {
-        summary.setText(getString(R.string.reactivate_summary,
-                scheduler.getName(), formatDate(date), formatTime(time), scheduler.getTimezone()));
-    }
-
-    private void reactivate(Scheduler scheduler, String date, String time) {
-        showLoading(true);
-        schedulerRepository.reactivateScheduler(scheduler.getId(), date, time,
-                scheduler.getTimezone() != null ? scheduler.getTimezone()
-                        : java.util.TimeZone.getDefault().getID(),
-                new ApiCallback<Scheduler>() {
-                    @Override
-                    public void onSuccess(Scheduler result) {
-                        if (!isAdded()) return;
-                        showLoading(false);
-                        Toast.makeText(requireContext(), R.string.scheduler_reactivated, Toast.LENGTH_SHORT).show();
-                        loadSchedules();
-                    }
-
-                    @Override
-                    public void onError(String message) {
-                        if (!isAdded()) return;
-                        showLoading(false);
-                        Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
-                        if (isUnauthorized(message)) navigateToLogin();
-                    }
-                });
-    }
-
-    // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
-
-    private int yearOf(String isoDate) {
-        try {
-            return Integer.parseInt(isoDate.substring(0, 4));
-        } catch (Exception e) {
-            return Calendar.getInstance().get(Calendar.YEAR);
-        }
-    }
-
-    private int monthOf(String isoDate) {
-        try {
-            return Integer.parseInt(isoDate.substring(5, 7)) - 1;
-        } catch (Exception e) {
-            return Calendar.getInstance().get(Calendar.MONTH);
-        }
-    }
-
-    private int dayOf(String isoDate) {
-        try {
-            return Integer.parseInt(isoDate.substring(8, 10));
-        } catch (Exception e) {
-            return Calendar.getInstance().get(Calendar.DAY_OF_MONTH);
-        }
-    }
-
-    private int[] parseTime(String value) {
-        if (value == null || value.length() < 5) return new int[]{0, 0};
-        try {
-            return new int[]{Integer.parseInt(value.substring(0, 2)),
-                    Integer.parseInt(value.substring(3, 5))};
-        } catch (Exception e) {
-            return new int[]{0, 0};
-        }
-    }
-
-    private boolean is24HourFormat() {
-        return android.text.format.DateFormat.is24HourFormat(requireContext());
-    }
-
-    private String formatDate(String isoDate) {
-        if (isoDate == null || isoDate.length() < 10) return isoDate == null ? "-" : isoDate;
-        try {
-            java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("EEE, MMM d, yyyy", java.util.Locale.getDefault());
-            return fmt.format(new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-                    .parse(isoDate.substring(0, 10)));
-        } catch (Exception e) {
-            return isoDate;
-        }
-    }
-
-    private String formatTime(String value) {
-        if (value == null || value.length() < 5) return "--:--";
-        return value.substring(0, 2) + ":" + value.substring(3, 5);
-    }
 
     private String formatTimestamp(String iso) {
         if (iso == null || iso.isEmpty()) return "-";

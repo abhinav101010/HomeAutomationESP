@@ -28,8 +28,6 @@ public class SchedulerAdapter extends RecyclerView.Adapter<SchedulerAdapter.Sche
 
         void onHistory(Scheduler scheduler);
 
-        void onReactivate(Scheduler scheduler);
-
         void onToggleEnabled(Scheduler scheduler, boolean enabled);
     }
 
@@ -73,7 +71,6 @@ public class SchedulerAdapter extends RecyclerView.Adapter<SchedulerAdapter.Sche
         final TextView textNextRun;
         final TextView textRelays;
         final SwitchMaterial switchEnabled;
-        final ImageButton btnReactivate;
         final ImageButton btnHistory;
         final ImageButton btnEdit;
         final ImageButton btnDelete;
@@ -86,7 +83,6 @@ public class SchedulerAdapter extends RecyclerView.Adapter<SchedulerAdapter.Sche
             textNextRun = itemView.findViewById(R.id.textSchedulerNextRun);
             textRelays = itemView.findViewById(R.id.textSchedulerRelays);
             switchEnabled = itemView.findViewById(R.id.switchSchedulerEnabled);
-            btnReactivate = itemView.findViewById(R.id.btnReactivateScheduler);
             btnHistory = itemView.findViewById(R.id.btnHistoryScheduler);
             btnEdit = itemView.findViewById(R.id.btnEditScheduler);
             btnDelete = itemView.findViewById(R.id.btnDeleteScheduler);
@@ -113,10 +109,6 @@ public class SchedulerAdapter extends RecyclerView.Adapter<SchedulerAdapter.Sche
             switchEnabled.setOnCheckedChangeListener((buttonView, isChecked) ->
                     listener.onToggleEnabled(scheduler, isChecked));
 
-            boolean isOnce = "ONCE".equals(scheduler.getRepeatType());
-            btnReactivate.setVisibility(isOnce ? View.VISIBLE : View.GONE);
-            btnEdit.setVisibility(View.VISIBLE);
-            btnReactivate.setOnClickListener(v -> listener.onReactivate(scheduler));
             btnHistory.setOnClickListener(v -> listener.onHistory(scheduler));
             btnEdit.setOnClickListener(v -> listener.onEdit(scheduler));
             btnDelete.setOnClickListener(v -> listener.onDelete(scheduler));

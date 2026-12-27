@@ -84,6 +84,7 @@
     <string name="scheduler_history_title">Execution history</string>
     <string name="no_history">No executions recorded yet.</string>
     <string name="reactivate_title">Reactivate schedule</string>
+    <string name="reactivate_confirm_message">Reactivate \'%1$s\'? It will run at its next upcoming occurrence.</string>
     <string name="reactivate_message">Choose a new date and time for \'%1$s\'.</string>
     <string name="reactivate_summary">%1$s\n%2$s at %3$s\nTime zone: %4$s</string>
     <string name="reactivate">Reactivate</string>

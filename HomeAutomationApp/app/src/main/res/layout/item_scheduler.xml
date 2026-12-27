@@ -103,16 +103,6 @@
                 android:layout_weight="1" />
 
             <ImageButton
-                android:id="@+id/btnReactivateScheduler"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/reactivate"
-                android:src="@drawable/ic_react_24"
-                android:tint="?attr/colorOnSurface"
-                android:visibility="gone" />
-
-            <ImageButton
                 android:id="@+id/btnHistoryScheduler"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
