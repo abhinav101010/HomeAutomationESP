@@ -35,11 +35,10 @@ public final class RetrofitClient {
 
     private static Retrofit buildRetrofit(String baseUrl, SessionManager sessionManager) {
         HttpLoggingInterceptor loggingInterceptor = new HttpLoggingInterceptor();
+        // BASIC never logs request/response bodies (passwords, tokens, device credentials).
         loggingInterceptor.setLevel(BuildConfig.DEBUG
-                ? HttpLoggingInterceptor.Level.BODY
+                ? HttpLoggingInterceptor.Level.BASIC
                 : HttpLoggingInterceptor.Level.NONE);
-        // Avoid logging auth headers/body in release; BODY is dev-only.
-
         OkHttpClient okHttpClient = new OkHttpClient.Builder()
                 .addInterceptor(new AuthInterceptor(sessionManager))
                 .addInterceptor(loggingInterceptor)

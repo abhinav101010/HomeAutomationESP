@@ -48,7 +48,8 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
     private View progress;
     private SwipeRefreshLayout swipeRefresh;
     private Chip chipTotalDevices;
-    private Chip chipConnectedDevices;
+    private Chip chipOnlineDevices;
+    private Chip chipOfflineDevices;
     private MaterialButtonToggleGroup toggleSortPinned;
 
     // Selected alphabetical direction (A-Z / Z-A) for both pinned and unpinned groups;
@@ -85,7 +86,8 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
         swipeRefresh.setColorSchemeColors(
                 ContextCompat.getColor(requireContext(), R.color.primary));
         chipTotalDevices = view.findViewById(R.id.chipTotalDevices);
-        chipConnectedDevices = view.findViewById(R.id.chipConnectedDevices);
+        chipOnlineDevices = view.findViewById(R.id.chipOnlineDevices);
+        chipOfflineDevices = view.findViewById(R.id.chipOfflineDevices);
         toggleSortPinned = view.findViewById(R.id.toggleSortPinned);
 
         // Set initial sort toggle state.
@@ -205,21 +207,33 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
         return ids;
     }
 
+    /**
+     * Updates device count chips from the owner-scoped device list.
+     * {@code Device.isOnline()} is computed live by the backend from active TCP
+     * sessions (DeviceConnectionManager), not merely from DB existence.
+     * Deduplicates by device ID so no device is counted twice.
+     */
     private void updateDashboardStats(List<Device> devices) {
-        int total = devices == null ? 0 : devices.size();
-        int connected = 0;
+        Set<Long> uniqueIds = new HashSet<>();
+        int online = 0;
         if (devices != null) {
             for (Device d : devices) {
-                if (d.isOnline()) {
-                    connected++;
+                if (d == null) continue;
+                if (uniqueIds.add(d.getId()) && d.isOnline()) {
+                    online++;
                 }
             }
         }
+        int total = uniqueIds.size();
+        int offline = Math.max(0, total - online);
         if (chipTotalDevices != null) {
             chipTotalDevices.setText(getString(R.string.total_devices_label, total));
         }
-        if (chipConnectedDevices != null) {
-            chipConnectedDevices.setText(getString(R.string.connected_devices_label, connected));
+        if (chipOnlineDevices != null) {
+            chipOnlineDevices.setText(getString(R.string.online_devices_label, online));
+        }
+        if (chipOfflineDevices != null) {
+            chipOfflineDevices.setText(getString(R.string.offline_devices_label, offline));
         }
     }
 
@@ -300,13 +314,21 @@ public class HomeFragment extends Fragment implements DeviceAdapter.DeviceAction
     }
 
     @Override
-    public void onPinToggle(Device device) {
-        boolean nowPinned = pinManager.toggle(device.getId());
-        // Update the in-memory model so the pin icon flips immediately, then re-sort.
-        device.setPinned(nowPinned);
+    public void onPinToggle(long deviceId) {
+        // PinManager (SharedPreferences) is the single source of truth.
+        Boolean nowPinned = pinManager.toggle(deviceId);
+        if (nowPinned == null) {
+            // Persistence failed: restore UI from persisted state instead of drifting.
+            Toast.makeText(requireContext(), R.string.pin_update_failed, Toast.LENGTH_SHORT).show();
+            applyPinnedSorting(adapter.getDevicesSnapshot());
+            return;
+        }
+        // 1) Immediate pin-icon-only rebind for this exact device ID (colour <-> grayscale).
+        adapter.refreshPinIcon(deviceId);
+        // 2) Re-submit freshly sorted snapshots so pinned-first ordering updates at once.
         applyPinnedSorting(adapter.getDevicesSnapshot());
         Toast.makeText(requireContext(),
-                nowPinned ? R.string.pin_device : R.string.unpin_device,
+                nowPinned ? R.string.unpin_device : R.string.pin_device,
                 Toast.LENGTH_SHORT).show();
     }
 

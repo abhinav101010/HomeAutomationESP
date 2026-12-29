@@ -34,6 +34,15 @@ public class Device implements Serializable {
     public boolean isPinned() { return pinned; }
     public void setPinned(boolean pinned) { this.pinned = pinned; }
 
+    /** Creates an independent snapshot so UI adapters never share mutable state with callers. */
+    public Device copy() {
+        Device copy = new Device(id, name, uniqueId, ssid, status);
+        copy.wifiPassword = wifiPassword;
+        copy.online = online;
+        copy.pinned = pinned;
+        return copy;
+    }
+
 
 
     public void setStatus(String status) {

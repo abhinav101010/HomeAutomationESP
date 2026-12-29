@@ -12,7 +12,8 @@
         <item
             android:id="@+id/nav_schedulers"
             android:icon="@drawable/ic_schedule_24"
-            android:title="@string/schedulers" />
+            android:title="@string/schedulers"
+            android:visible="false" />
     </group>
 
     <item
@@ -23,6 +24,11 @@
         android:id="@+id/nav_change_password"
         android:icon="@drawable/ic_lock_24"
         android:title="@string/change_password" />
+
+    <item
+        android:id="@+id/nav_delete_account"
+        android:icon="@drawable/ic_delete_24"
+        android:title="@string/delete_account" />
     <item
         android:id="@+id/nav_logout"
         android:icon="@drawable/ic_logout_24"

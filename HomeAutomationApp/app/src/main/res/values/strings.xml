@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Home Automation</string>
+    <string name="app_name">SmartGhar</string>
     <string name="login">Login</string>
     <string name="register">Register</string>
     <string name="phone_number">Phone number</string>
@@ -22,7 +22,7 @@
     <string name="home">Home</string>
     <string name="all_devices">All Devices</string>
     <string name="home_dashboard">Home Dashboard</string>
-    <string name="drawer_header_title">HomeAutomation</string>
+    <string name="drawer_header_title">SmartGhar</string>
     <string name="navigation_drawer_open">Open navigation drawer</string>
     <string name="navigation_drawer_close">Close navigation drawer</string>
     <string name="no_all_devices">No devices found. Add a device from the menu.</string>
@@ -41,10 +41,12 @@
     <string name="edit">Edit</string>
     <string name="device_online">Connected</string>
     <string name="device_offline">Offline</string>
-    <string name="total_devices_label">%d devices</string>
-    <string name="connected_devices_label">%d connected</string>
+    <string name="total_devices_label">%d Devices</string>
+    <string name="online_devices_label">Online: %d</string>
+    <string name="offline_devices_label">Offline: %d</string>
     <string name="pin_device">Pin device</string>
     <string name="unpin_device">Unpin device</string>
+    <string name="pin_update_failed">Could not update pin state</string>
     <string name="sort_pinned">Sort by name</string>
     <string name="sort_ascending">A \u2013 Z</string>
     <string name="sort_descending">Z \u2013 A</string>
@@ -80,6 +82,7 @@
     <string name="delete_scheduler_message">Delete \'%1$s\'? This cannot be undone.</string>
     <string name="scheduler_deleted">Schedule deleted</string>
     <string name="scheduler_saved">Schedule saved</string>
+    <string name="one_time_past_error">Selected time has already passed in IST. Choose a future time.</string>
     <string name="scheduler_reactivated">Schedule reactivated</string>
     <string name="scheduler_history_title">Execution history</string>
     <string name="no_history">No executions recorded yet.</string>
@@ -121,4 +124,17 @@
     <string name="discard_changes_title">Discard changes?</string>
     <string name="discard_changes_message">You have unsaved changes. Discard them and go back?</string>
     <string name="discard">Discard</string>
+
+    <!-- Delete account -->
+    <string name="delete_account">Delete Account</string>
+    <string name="delete_account_warning_title">Permanently delete your account?</string>
+    <string name="delete_account_warning_body">This permanently deletes your SmartGhar account and all data associated with it:\n\n• Your profile and login credentials\n• All devices linked to your account (including saved Wi-Fi settings and device keys)\n• All your schedules and execution history\n• All active logins, device connections, and password reset links\n\nYou will be signed out on this device and your account cannot be recovered. Local pin preferences for this account are also cleared from this phone.\n\nThis action is permanent and cannot be undone.</string>
+    <string name="reauthenticate_to_continue">Enter your current password to confirm your identity</string>
+    <string name="delete_account_checkbox">I understand that my account and all associated data will be permanently deleted and cannot be recovered.</string>
+    <string name="delete_account_permanently">Permanently Delete Account</string>
+    <string name="delete_account_confirm_title">Confirm permanent deletion</string>
+    <string name="delete_account_confirm_message">Are you absolutely sure you want to permanently delete your account and all devices, schedules, and history?\n\nThis cannot be undone.</string>
+    <string name="delete_account_password_required">Please enter your current password</string>
+    <string name="delete_account_checkbox_required">Please confirm that you understand this action is permanent</string>
+    <string name="delete_account_default_success">Your account and all associated data have been permanently deleted.</string>
 </resources>

@@ -192,12 +192,16 @@ public class AllDevicesFragment extends Fragment implements AllDevicesAdapter.De
     }
 
     @Override
-    public void onPinToggle(Device device) {
-        boolean nowPinned = pinManager.toggle(device.getId());
-        device.setPinned(nowPinned);
+    public void onPinToggle(long deviceId) {
+        Boolean nowPinned = pinManager.toggle(deviceId);
+        if (nowPinned == null) {
+            Toast.makeText(requireContext(), R.string.pin_update_failed, Toast.LENGTH_SHORT).show();
+            applyPinnedSorting(adapter.getDevicesSnapshot());
+            return;
+        }
         applyPinnedSorting(adapter.getDevicesSnapshot());
         Toast.makeText(requireContext(),
-                nowPinned ? R.string.pin_device : R.string.unpin_device,
+                nowPinned ? R.string.unpin_device : R.string.pin_device,
                 Toast.LENGTH_SHORT).show();
     }
 

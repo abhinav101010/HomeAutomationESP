@@ -1,6 +1,8 @@
 package com.freeutils.homeautomation.ui;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -30,13 +32,28 @@ import java.util.List;
 /** Schedulers screen: list, add/edit form, delete, enable/disable, reactivate and execution history. */
 public class SchedulerFragment extends Fragment implements SchedulerAdapter.SchedulerActionListener {
 
+    private static final long AUTO_REFRESH_MS = 30_000L;
+
     private SchedulerRepository schedulerRepository;
     private SchedulerAdapter adapter;
     private TextView emptyView;
     private TextView errorView;
     private View progress;
     private SwipeRefreshLayout swipeRefresh;
+    private RecyclerView recyclerView;
     private final java.util.Set<Long> togglingSchedulers = new java.util.HashSet<>();
+
+    private final Handler refreshHandler = new Handler(Looper.getMainLooper());
+    private boolean refreshInFlight = false;
+    private boolean hasLoadedOnce = false;
+    private final Runnable autoRefreshRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isAdded() || !isResumed()) return;
+            loadSchedules(false);
+            refreshHandler.postDelayed(this, AUTO_REFRESH_MS);
+        }
+    };
 
     @Nullable
     @Override
@@ -56,7 +73,7 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
         progress = view.findViewById(R.id.progress);
         swipeRefresh = view.findViewById(R.id.swipeRefresh);
 
-        RecyclerView recyclerView = view.findViewById(R.id.recyclerSchedulers);
+        recyclerView = view.findViewById(R.id.recyclerSchedulers);
         recyclerView.setLayoutManager(new LinearLayoutManager(requireContext()));
         adapter = new SchedulerAdapter(this);
         recyclerView.setAdapter(adapter);
@@ -65,43 +82,109 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
         fabAdd.setOnClickListener(v ->
                 startActivity(new android.content.Intent(requireContext(), SchedulerFormActivity.class)));
 
-        swipeRefresh.setOnRefreshListener(this::loadSchedules);
+        swipeRefresh.setOnRefreshListener(() -> loadSchedules(true, true));
     }
 
     @Override
     public void onResume() {
         super.onResume();
         if (new SessionManager(requireContext()).isLoggedIn()) {
-            loadSchedules();
+            loadSchedules(true, true);
+            startAutoRefresh();
         } else {
             navigateToLogin();
         }
     }
 
+    @Override
+    public void onPause() {
+        super.onPause();
+        stopAutoRefresh();
+    }
+
+    @Override
+    public void onDestroyView() {
+        stopAutoRefresh();
+        super.onDestroyView();
+    }
+
+    private void startAutoRefresh() {
+        stopAutoRefresh();
+        refreshHandler.postDelayed(autoRefreshRunnable, AUTO_REFRESH_MS);
+    }
+
+    private void stopAutoRefresh() {
+        refreshHandler.removeCallbacks(autoRefreshRunnable);
+    }
+
     private void loadSchedules() {
-        showLoading(true);
-        errorView.setVisibility(View.GONE);
+        loadSchedules(true, true);
+    }
+
+    private void loadSchedules(boolean showLoadingUi) {
+        loadSchedules(showLoadingUi, false);
+    }
+
+    /**
+     * Loads schedules. When showLoadingUi is false (auto-refresh), keeps existing
+     * cards visible and does not show a full-screen spinner.
+     */
+    private void loadSchedules(boolean showLoadingUi, boolean force) {
+        if (refreshInFlight && !force) return;
+        // Don't overwrite in-progress toggle with a background refresh.
+        if (!force && !togglingSchedulers.isEmpty()) return;
+        refreshInFlight = true;
+
+        boolean showFullLoading = showLoadingUi && !hasLoadedOnce;
+        if (showFullLoading) {
+            progress.setVisibility(View.VISIBLE);
+            errorView.setVisibility(View.GONE);
+        } else if (showLoadingUi) {
+            // Manual refresh (pull-to-refresh) uses SwipeRefreshLayout's own indicator.
+            errorView.setVisibility(View.GONE);
+        }
+        // Silent auto-refresh: no loading UI, keep current content.
+
         schedulerRepository.getSchedules(new ApiCallback<List<Scheduler>>() {
             @Override
             public void onSuccess(List<Scheduler> result) {
                 if (!isAdded()) return;
+                refreshInFlight = false;
                 showLoading(false);
                 if (result == null) result = new ArrayList<>();
+
+                // Preserve scroll position across refreshes.
+                LinearLayoutManager lm = (LinearLayoutManager) recyclerView.getLayoutManager();
+                int firstPos = lm != null ? lm.findFirstVisibleItemPosition() : RecyclerView.NO_POSITION;
+                View firstView = (lm != null && firstPos != RecyclerView.NO_POSITION)
+                        ? lm.findViewByPosition(firstPos) : null;
+                int topOffset = firstView != null ? firstView.getTop() : 0;
+
                 adapter.setSchedulers(result);
+                hasLoadedOnce = true;
                 errorView.setVisibility(View.GONE);
                 emptyView.setVisibility(result.isEmpty() ? View.VISIBLE : View.GONE);
+
+                if (lm != null && firstPos != RecyclerView.NO_POSITION && firstPos < adapter.getItemCount()) {
+                    lm.scrollToPositionWithOffset(firstPos, topOffset);
+                }
             }
 
             @Override
             public void onError(String message) {
                 if (!isAdded()) return;
+                refreshInFlight = false;
                 showLoading(false);
-                emptyView.setVisibility(View.GONE);
-                errorView.setText(message);
-                errorView.setVisibility(View.VISIBLE);
                 if (isUnauthorized(message)) {
                     navigateToLogin();
+                    return;
                 }
+                if (!hasLoadedOnce) {
+                    emptyView.setVisibility(View.GONE);
+                    errorView.setText(message);
+                    errorView.setVisibility(View.VISIBLE);
+                }
+                // For auto-refresh failures after data is shown: keep existing data, retry next interval.
             }
         });
     }
@@ -144,7 +227,7 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
             public void onSuccess(Void result) {
                 if (!isAdded()) return;
                 Toast.makeText(requireContext(), R.string.scheduler_deleted, Toast.LENGTH_SHORT).show();
-                loadSchedules();
+                loadSchedules(true, true);
             }
 
             @Override
@@ -176,7 +259,7 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
                     public void onSuccess(Scheduler result) {
                         if (!isAdded()) return;
                         togglingSchedulers.remove(scheduler.getId());
-                        loadSchedules();
+                        loadSchedules(true, true);
                     }
 
                     @Override
@@ -184,7 +267,7 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
                         if (!isAdded()) return;
                         togglingSchedulers.remove(scheduler.getId());
                         // Revert the switch to the server-side state.
-                        loadSchedules();
+                        loadSchedules(true, true);
                         Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
                         if (isUnauthorized(message)) navigateToLogin();
                     }
@@ -206,7 +289,7 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
                 .setMessage(getString(R.string.reactivate_confirm_message, scheduler.getName()))
                 .setNegativeButton(R.string.cancel, (dialog, which) -> {
                     // Cancel: leave INACTIVE, reload to revert the switch.
-                    loadSchedules();
+                    loadSchedules(true, true);
                 })
                 .setPositiveButton(R.string.reactivate, (dialog, which) -> {
                     // Confirm: reactivate via the enable API (backend computes next occurrence).
@@ -217,7 +300,7 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
                                 public void onSuccess(Scheduler result) {
                                     if (!isAdded()) return;
                                     togglingSchedulers.remove(scheduler.getId());
-                                    loadSchedules();
+                                    loadSchedules(true, true);
                                     Toast.makeText(requireContext(), R.string.scheduler_reactivated,
                                             Toast.LENGTH_SHORT).show();
                                 }
@@ -226,7 +309,7 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
                                 public void onError(String message) {
                                     if (!isAdded()) return;
                                     togglingSchedulers.remove(scheduler.getId());
-                                    loadSchedules();
+                                    loadSchedules(true, true);
                                     Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
                                     if (isUnauthorized(message)) navigateToLogin();
                                 }
@@ -307,19 +390,7 @@ public class SchedulerFragment extends Fragment implements SchedulerAdapter.Sche
     // ------------------------------------------------------------------
 
     private String formatTimestamp(String iso) {
-        if (iso == null || iso.isEmpty()) return "-";
-        String head = iso.length() >= 19 ? iso.substring(0, 19) : iso;
-        String replaced = head.replace('T', ' ');
-        try {
-            java.text.SimpleDateFormat in = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US);
-            in.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
-            java.util.Date parsed = in.parse(replaced);
-            java.text.SimpleDateFormat out = new java.text.SimpleDateFormat("MMM d, yyyy HH:mm", java.util.Locale.getDefault());
-            out.setTimeZone(java.util.TimeZone.getDefault());
-            return out.format(parsed) + " (local)";
-        } catch (Exception e) {
-            return replaced + " UTC";
-        }
+        return com.freeutils.homeautomation.util.AppTime.formatUtcInstantForDisplay(iso);
     }
 
     private String displayStatus(String status) {

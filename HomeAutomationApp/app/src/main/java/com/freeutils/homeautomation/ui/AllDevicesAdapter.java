@@ -25,7 +25,7 @@ public class AllDevicesAdapter extends RecyclerView.Adapter<AllDevicesAdapter.De
 
         void onDelete(Device device);
 
-        void onPinToggle(Device device);
+        void onPinToggle(long deviceId);
     }
 
     private final List<Device> devices = new ArrayList<>();
@@ -93,15 +93,16 @@ public class AllDevicesAdapter extends RecyclerView.Adapter<AllDevicesAdapter.De
             onlineDot.setBackgroundTintList(ContextCompat.getColorStateList(itemView.getContext(), colorRes));
             onlineStatus.setTextColor(ContextCompat.getColorStateList(itemView.getContext(), colorRes));
 
-            // Pin indicator.
-            boolean pinned = device.isPinned();
-            btnPin.setImageResource(pinned ? R.drawable.ic_pin_fill_24 : R.drawable.ic_pin_24);
-            int tint = pinned ? R.color.primary : R.color.text_secondary;
-            btnPin.setImageTintList(ContextCompat.getColorStateList(itemView.getContext(), tint));
+            boolean pinned = ((AllDevicesAdapter) getBindingAdapter()).pinManager.isPinned(device.getId());
+            device.setPinned(pinned);
+            com.freeutils.homeautomation.util.PinIcon.apply(btnPin, pinned);
             btnPin.setContentDescription(
                     pinned ? itemView.getContext().getString(R.string.unpin_device)
                             : itemView.getContext().getString(R.string.pin_device));
-            btnPin.setOnClickListener(v -> listenerRef().onPinToggle(device));
+            btnPin.setOnClickListener(v -> {
+                long deviceId = device.getId();
+                listenerRef().onPinToggle(deviceId);
+            });
 
             editButton.setOnClickListener(v -> listenerRef().onEdit(device));
             deleteButton.setOnClickListener(v -> listenerRef().onDelete(device));

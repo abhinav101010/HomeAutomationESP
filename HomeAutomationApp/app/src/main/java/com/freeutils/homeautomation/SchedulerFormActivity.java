@@ -37,6 +37,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.TimeZone;
+
+import com.freeutils.homeautomation.util.AppTime;
 
 /** Reusable add/edit scheduler form. */
 public class SchedulerFormActivity extends AppCompatActivity {
@@ -189,7 +192,7 @@ public class SchedulerFormActivity extends AppCompatActivity {
 
             String tz = existingScheduler.getTimezone();
             textTimezone.setText(getString(R.string.timezone_label,
-                    tz != null ? tz : java.util.TimeZone.getDefault().getID()));
+                    (tz != null && !tz.isEmpty()) ? tz : AppTime.ZONE_ID));
 
             if (existingScheduler.getDevices() != null) {
                 for (SchedulerDevice device : existingScheduler.getDevices()) {
@@ -201,14 +204,13 @@ public class SchedulerFormActivity extends AppCompatActivity {
             textTitle.setText(R.string.add_scheduler);
             btnSave.setText(R.string.save_scheduler);
             ((android.widget.RadioButton) findViewById(R.id.rbRepeatDaily)).setChecked(true);
-            Calendar calendar = Calendar.getInstance();
+            Calendar calendar = AppTime.nowIst();
             calendar.add(Calendar.DAY_OF_MONTH, 1);
             selectedDate = formatIsoDate(calendar);
             selectedTime = "07:00:00";
             updateTimeButton();
             updateDateButtonVisibility();
-            String tz = java.util.TimeZone.getDefault().getID();
-            textTimezone.setText(getString(R.string.timezone_label, tz));
+            textTimezone.setText(getString(R.string.timezone_label, AppTime.ZONE_ID));
             updateSelectedDevicesLabel();
         }
 
@@ -240,21 +242,36 @@ public class SchedulerFormActivity extends AppCompatActivity {
         });
 
         btnPickTime.setOnClickListener(v -> {
-            String[] parts = selectedTime.split(":");
-            int hour = parts.length > 0 ? Integer.parseInt(parts[0]) : 7;
-            int minute = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+            Calendar nowIst = AppTime.nowIst();
+            int hour = nowIst.get(Calendar.HOUR_OF_DAY);
+            int minute = nowIst.get(Calendar.MINUTE);
+            if (selectedTime != null && selectedTime.length() >= 5) {
+                String[] parts = selectedTime.split(":");
+                try {
+                    hour = Integer.parseInt(parts[0]);
+                    minute = Integer.parseInt(parts[1]);
+                } catch (NumberFormatException ignored) { }
+            }
             new TimePickerDialog(this, (view, h, m) -> {
                 selectedTime = String.format(Locale.US, "%02d:%02d:00", h, m);
                 updateTimeButton();
                 dirty = true;
-            }, hour, minute, android.text.format.DateFormat.is24HourFormat(this)).show();
+            }, hour, minute, false).show(); // 12-hour picker with AM/PM
         });
 
         btnPickDate.setOnClickListener(v -> {
-            String[] parts = selectedDate != null ? selectedDate.split("-") : new String[]{};
-            int year = parts.length > 0 ? Integer.parseInt(parts[0]) : Calendar.getInstance().get(Calendar.YEAR);
-            int month = parts.length > 1 ? Integer.parseInt(parts[1]) - 1 : Calendar.getInstance().get(Calendar.MONTH);
-            int day = parts.length > 2 ? Integer.parseInt(parts[2]) : Calendar.getInstance().get(Calendar.DAY_OF_MONTH);
+            Calendar calendar = AppTime.nowIst();
+            int year = calendar.get(Calendar.YEAR);
+            int month = calendar.get(Calendar.MONTH);
+            int day = calendar.get(Calendar.DAY_OF_MONTH);
+            if (selectedDate != null && selectedDate.length() >= 10) {
+                String[] parts = selectedDate.split("-");
+                try {
+                    year = Integer.parseInt(parts[0]);
+                    month = Integer.parseInt(parts[1]) - 1;
+                    day = Integer.parseInt(parts[2]);
+                } catch (NumberFormatException ignored) { }
+            }
             new DatePickerDialog(this, (view, y, m, d) -> {
                 selectedDate = String.format(Locale.US, "%04d-%02d-%02d", y, m + 1, d);
                 btnPickDate.setText(formatDateDisplay(selectedDate));
@@ -311,7 +328,7 @@ public class SchedulerFormActivity extends AppCompatActivity {
     }
 
     private void updateTimeButton() {
-        btnPickTime.setText(selectedTime.length() >= 5 ? selectedTime.substring(0, 5) : selectedTime);
+        btnPickTime.setText(AppTime.formatTimeDisplay(selectedTime));
     }
 
     private void updateDateButtonVisibility() {
@@ -331,8 +348,9 @@ public class SchedulerFormActivity extends AppCompatActivity {
 
     private void ensureDateForOnce() {
         if (selectedDate == null || selectedDate.isEmpty()) {
-            Calendar calendar = Calendar.getInstance();
-            calendar.add(Calendar.DAY_OF_MONTH, 1);
+            Calendar calendar = AppTime.nowIst();
+            // Default to today in IST; if time already passed, backend/create validation will catch it.
+            // Use today so "8:00 AM" means today 8:00 AM IST unless already past.
             selectedDate = formatIsoDate(calendar);
         }
     }
@@ -480,6 +498,11 @@ public class SchedulerFormActivity extends AppCompatActivity {
             return;
         }
 
+        if ("ONCE".equals(type) && AppTime.isPastInIst(selectedDate, selectedTime)) {
+            Toast.makeText(this, R.string.one_time_past_error, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
         SchedulerRequest request = new SchedulerRequest();
         request.setName(name);
         request.setTime(selectedTime);
@@ -538,10 +561,11 @@ public class SchedulerFormActivity extends AppCompatActivity {
     }
 
     private String currentTimezone() {
-        if (existingScheduler != null && existingScheduler.getTimezone() != null) {
+        if (existingScheduler != null && existingScheduler.getTimezone() != null
+                && !existingScheduler.getTimezone().isEmpty()) {
             return existingScheduler.getTimezone();
         }
-        return java.util.TimeZone.getDefault().getID();
+        return AppTime.ZONE_ID;
     }
 
     private String repeatType() {
@@ -575,17 +599,10 @@ public class SchedulerFormActivity extends AppCompatActivity {
     }
 
     private String formatIsoDate(Calendar calendar) {
-        return String.format(Locale.US, "%04d-%02d-%02d",
-                calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH) + 1, calendar.get(Calendar.DAY_OF_MONTH));
+        return AppTime.formatIsoDate(calendar);
     }
 
     private String formatDateDisplay(String isoDate) {
-        if (isoDate == null || isoDate.length() < 10) return isoDate == null ? "" : isoDate;
-        try {
-            return new java.text.SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
-                    .format(new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(isoDate.substring(0, 10)));
-        } catch (Exception e) {
-            return isoDate;
-        }
+        return AppTime.formatDateDisplay(isoDate);
     }
 }

@@ -308,4 +308,33 @@ class SchedulerExecutionServiceTest {
         assertTrue(next.isAfter(now));
         assertEquals(NEXT_DAY, next);
     }
+
+    @Test
+    void accountDeletedAfterClaimDoesNotSendCommandsOrRecreateRows() {
+        Scheduler s = scheduler(RepeatType.DAILY, OCCURRENCE, "1010");
+        stubDue(s, OCCURRENCE);
+        stubCommands(true, true);
+        // 1st call = claimForExecution lookup (exists), 2nd = post-claim lookup (deleted).
+        when(schedulerRepository.findById(1L)).thenReturn(Optional.of(s), Optional.empty());
+
+        engine.pollAndExecute(OCCURRENCE);
+
+        verify(deviceCommandService, never()).sendRelayCommand(any(), anyLong(), any());
+        verify(historyRepository, times(1)).save(any()); // only the PENDING claim row before deletion
+        verify(schedulerRepository, never()).save(any());
+    }
+
+    @Test
+    void accountDeletedDuringCommandDispatchDoesNotRecreateHistoryOrScheduler() {
+        Scheduler s = scheduler(RepeatType.DAILY, OCCURRENCE, "1010");
+        stubDue(s, OCCURRENCE);
+        stubCommands(true, true);
+        when(schedulerRepository.findById(1L))
+                .thenReturn(Optional.of(s), Optional.of(s), Optional.empty());
+
+        engine.pollAndExecute(OCCURRENCE);
+
+        verify(historyRepository, times(1)).save(any()); // no finalize history write
+        verify(schedulerRepository, never()).save(any());
+    }
 }

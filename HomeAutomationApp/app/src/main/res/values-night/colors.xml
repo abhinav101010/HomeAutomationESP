@@ -21,6 +21,8 @@
 
     <!-- Chip background and dividers. -->
     <color name="chip_bg">#FF252832</color>
+    <color name="chip_online_bg">#185C35</color>
+    <color name="chip_offline_bg">#8B2525</color>
     <color name="divider">#FF2E3038</color>
 
     <!-- Switch colors per state. -->

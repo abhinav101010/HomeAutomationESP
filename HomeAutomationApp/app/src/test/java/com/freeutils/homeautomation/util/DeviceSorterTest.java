@@ -138,6 +138,20 @@ public class DeviceSorterTest {
     }
 
     @Test
+    public void deviceSnapshotsPreserveIndependentPinnedStateForDiffUtil() {
+        Device original = device(7, "Office");
+        Device beforePin = original.copy();
+        original.setPinned(true);
+        Device afterPin = original.copy();
+
+        assertFalse(beforePin.isPinned());
+        assertTrue(afterPin.isPinned());
+        assertEquals(beforePin.getId(), afterPin.getId());
+        assertEquals(beforePin.getStatus(), afterPin.getStatus());
+        assertEquals(beforePin.getName(), afterPin.getName());
+    }
+
+    @Test
     public void nullInputReturnsEmptyListAndStatusIsPreserved() {
         assertTrue(DeviceSorter.sort(null, null, false).isEmpty());
 

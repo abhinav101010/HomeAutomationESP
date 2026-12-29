@@ -92,6 +92,25 @@ public class DeviceConnectionManager {
         }
     }
 
+    /**
+     * Closes and evicts the active session for a device. Used during account
+     * deletion after DB commit so deleted devices cannot remain authenticated.
+     */
+    public void disconnectAndEvict(String deviceId) {
+        if (deviceId == null) return;
+        DeviceSession s = sessionsByDeviceId.remove(deviceId);
+        if (s != null) {
+            Channel ch = s.getChannel();
+            ch.attr(AUTHENTICATED_ATTR).set(Boolean.FALSE);
+            try {
+                ch.close();
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+            log.info("TCP session evicted deviceId={} channel={}", deviceId, ch.id());
+        }
+    }
+
     public int getConnectedDeviceCount() {
         return (int) sessionsByDeviceId.values().stream()
                 .filter(s -> s.getChannel().isActive() && Boolean.TRUE.equals(s.getChannel().attr(AUTHENTICATED_ATTR).get()))

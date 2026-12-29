@@ -14,6 +14,7 @@ import com.freeutils.homeautomation.network.dto.SchedulerRequest;
 import com.freeutils.homeautomation.network.dto.SchedulerStatusRequest;
 
 import com.freeutils.homeautomation.network.dto.ChangePasswordRequest;
+import com.freeutils.homeautomation.network.dto.DeleteAccountRequest;
 import com.freeutils.homeautomation.network.dto.ForgotPasswordRequest;
 import com.freeutils.homeautomation.network.dto.ResetPasswordRequest;
 
@@ -25,6 +26,7 @@ import retrofit2.http.DELETE;
 import retrofit2.http.GET;
 import retrofit2.http.PATCH;
 import retrofit2.http.POST;
+import retrofit2.http.HTTP;
 import retrofit2.http.PUT;
 import retrofit2.http.Path;
 
@@ -38,6 +40,9 @@ public interface ApiService {
 
     @POST("api/auth/logout")
     Call<ApiResponse<Void>> logout();
+
+    @HTTP(method = "DELETE", path = "api/auth/account", hasBody = true)
+    Call<ApiResponse<Void>> deleteAccount(@Body DeleteAccountRequest request);
 
     @POST("api/auth/forgot-password")
     Call<ApiResponse<Void>> forgotPassword(@Body ForgotPasswordRequest request);

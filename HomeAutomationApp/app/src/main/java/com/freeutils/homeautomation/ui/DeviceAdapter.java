@@ -24,13 +24,16 @@ import java.util.Set;
 
 public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceViewHolder> {
 
+    /** Payload for an immediate pin-icon-only rebind without touching relay switches. */
+    private static final Object PAYLOAD_PIN = new Object();
+
     public interface DeviceActionListener {
         void onToggle(Device device, int switchIndex, boolean isOn, ToggleCallback callback);
     }
 
     /** Callback for pin/unpin actions. */
     public interface PinActionListener {
-        void onPinToggle(Device device);
+        void onPinToggle(long deviceId);
     }
 
     public interface ToggleCallback {
@@ -50,12 +53,25 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
         this.pinManager = pinManager;
     }
 
+    /**
+     * Submits a new device list. Each item is copied into an independent snapshot with
+     * its pinned state reconciled against PinManager (the single source of truth), so
+     * DiffUtil compares immutable old/new states and reliably dispatches
+     * notifyItemChanged() for pin changes even when callers pass mutated model objects.
+     */
     public void setDevices(List<Device> newDevices) {
         List<Device> oldDevices = new ArrayList<>(devices);
-        devices.clear();
+        List<Device> nextDevices = new ArrayList<>();
         if (newDevices != null) {
-            devices.addAll(newDevices);
+            for (Device d : newDevices) {
+                if (d == null) continue;
+                Device snapshot = d.copy();
+                snapshot.setPinned(pinManager.isPinned(snapshot.getId()));
+                nextDevices.add(snapshot);
+            }
         }
+        devices.clear();
+        devices.addAll(nextDevices);
         // DiffUtil refreshes only changed rows — unrelated switches are not re-bound,
         // so they never replay checked-state animations.
         if (oldDevices.isEmpty() && devices.isEmpty()) {
@@ -138,6 +154,31 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
     }
 
     @Override
+    public void onBindViewHolder(@NonNull DeviceViewHolder holder, int position,
+                                 @NonNull List<Object> payloads) {
+        if (payloads.contains(PAYLOAD_PIN)) {
+            holder.bindPin(devices.get(position));
+        } else {
+            holder.bind(devices.get(position));
+        }
+    }
+
+    /**
+     * Immediately rebinds the pin icon for the exact device ID from PinManager,
+     * without waiting for DiffUtil or a subsequent list submission.
+     */
+    public void refreshPinIcon(long deviceId) {
+        boolean pinned = pinManager.isPinned(deviceId);
+        for (int i = 0; i < devices.size(); i++) {
+            if (devices.get(i).getId() == deviceId) {
+                devices.get(i).setPinned(pinned);
+                notifyItemChanged(i, PAYLOAD_PIN);
+                return;
+            }
+        }
+    }
+
+    @Override
     public int getItemCount() {
         return devices.size();
     }
@@ -173,17 +214,12 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
                 sw.setAlpha(alpha);
             }
 
-            // Pin indicator: filled when pinned, outline when not.
-            boolean pinned = pinManager.isPinned(device.getId());
-            btnPin.setImageResource(pinned ? R.drawable.ic_pin_fill_24 : R.drawable.ic_pin_24);
-            int tint = pinned ? R.color.primary : R.color.text_secondary;
-            btnPin.setImageTintList(ContextCompat.getColorStateList(itemView.getContext(), tint));
-            btnPin.setContentDescription(
-                    pinned ? itemView.getContext().getString(R.string.unpin_device)
-                            : itemView.getContext().getString(R.string.pin_device));
+            bindPin(device);
             btnPin.setOnClickListener(v -> {
                 if (pinListener != null) {
-                    pinListener.onPinToggle(device);
+                    // Look up by ID from the current snapshot, never a stale cached object.
+                    long deviceId = device.getId();
+                    pinListener.onPinToggle(deviceId);
                 }
             });
 
@@ -196,6 +232,16 @@ public class DeviceAdapter extends RecyclerView.Adapter<DeviceAdapter.DeviceView
                 sw.setEnabled(!pendingKeys.contains(key));
                 attachSwitchListener(sw, device, index);
             }
+        }
+
+        /** Binds only the pin icon and its accessibility label from the persisted state. */
+        void bindPin(Device device) {
+            boolean pinned = pinManager.isPinned(device.getId());
+            device.setPinned(pinned);
+            com.freeutils.homeautomation.util.PinIcon.apply(btnPin, pinned);
+            btnPin.setContentDescription(
+                    pinned ? itemView.getContext().getString(R.string.unpin_device)
+                            : itemView.getContext().getString(R.string.pin_device));
         }
 
         /**

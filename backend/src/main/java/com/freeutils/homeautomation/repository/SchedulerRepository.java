@@ -36,4 +36,9 @@ public interface SchedulerRepository extends JpaRepository<Scheduler, Long> {
             + "and s.enabled = true and s.nextRunAt is not null and s.nextRunAt <= :now "
             + "and (s.claimedAt is null or s.claimedAt < :staleCutoff)")
     int claim(@Param("id") Long id, @Param("now") Instant now, @Param("staleCutoff") Instant staleCutoff);
+
+    /** Disables all schedules for a user (used during account deletion to prevent new executions). */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update Scheduler s set s.enabled = false, s.nextRunAt = null, s.claimedAt = null where s.userId = :userId")
+    int disableAllByUserId(@Param("userId") Long userId);
 }

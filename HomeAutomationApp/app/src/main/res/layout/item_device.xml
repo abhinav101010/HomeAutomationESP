@@ -31,29 +31,36 @@
                 android:orientation="vertical">
 
                 <LinearLayout
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal"
                     android:gravity="center_vertical">
 
+                    <!-- 48dp touch target with 12dp padding => 24dp visible pin image -->
+                    <ImageButton
+                        android:id="@+id/btnPinDevice"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="-12dp"
+                        android:layout_marginEnd="2dp"
+                        android:adjustViewBounds="true"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="@string/pin_device"
+                        android:minWidth="48dp"
+                        android:minHeight="48dp"
+                        android:padding="12dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_pin_custom" />
+
                     <TextView
                         android:id="@+id/textDeviceName"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
+                        android:layout_weight="1"
                         android:text="Room 1"
                         android:textSize="@dimen/text_device_name"
                         android:textStyle="bold"
                         android:textColor="@color/text_primary" />
-
-                    <ImageButton
-                        android:id="@+id/btnPinDevice"
-                        android:layout_width="32dp"
-                        android:layout_height="32dp"
-                        android:layout_marginStart="8dp"
-                        android:background="?attr/selectableItemBackgroundBorderless"
-                        android:contentDescription="@string/pin_device"
-                        android:src="@drawable/ic_pin_24"
-                        app:tint="@color/text_secondary" />
 
                     <View
                         android:id="@+id/viewOnlineDot"

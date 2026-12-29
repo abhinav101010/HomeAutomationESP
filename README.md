@@ -647,6 +647,8 @@ All `/api/devices/**` endpoints require JWT auth (`Authorization: Bearer <token>
 |---|---|---|---|
 | POST | `/api/auth/register` | Public | Register a user |
 | POST | `/api/auth/login` | Public | Login, returns JWT |
+| POST | `/api/auth/logout` | JWT | Invalidate current JWT (bumps token version) |
+| DELETE | `/api/auth/account` | JWT + password | Permanently delete the authenticated user's account and all associated data |
 | POST | `/api/devices/add` | JWT | Create a device |
 | GET | `/api/devices/list` | JWT | List devices owned by user (includes computed `online`) |
 | GET | `/api/devices/{id}` | JWT | Get device detail |
@@ -655,6 +657,15 @@ All `/api/devices/**` endpoints require JWT auth (`Authorization: Bearer <token>
 | POST | `/api/devices/{id}/relays` | JWT | Send relay command (`relay` 1-4, `state` ON/OFF) |
 | PATCH | `/api/devices/{id}/status` | JWT | Manually update stored 4-bit status |
 | GET | `/api/esp/config/{deviceId}` | ESP key/bootstrap | ESP config polling / provisioning |
+
+### Account deletion (`DELETE /api/auth/account`)
+
+- Authenticated with `Authorization: Bearer <JWT>`; the user ID comes only from the JWT security context.
+- Requires JSON body `{"password":"<current password>"}`; verified with BCrypt against the user's stored password hash.
+- Deletes in a single transaction (FK-safe order): scheduler execution history, scheduler-device links, schedulers (disabled first so concurrent runs are skipped), password reset tokens, the user's owned devices, and the user row.
+- After commit, active Netty TCP sessions for the user's devices are closed and evicted; the deleted user's JWTs no longer authenticate and reset links are invalidated.
+- Android entry point: drawer **Delete Account** (warning → current-password reauthentication → confirmation dialog). Local session and pin/sort preferences are cleared **only** after confirmed server success, then navigates to Login.
+- Data handling and deletion details are documented in [`docs/PRIVACY_POLICY.md`](docs/PRIVACY_POLICY.md).
 
 ### Request/response shapes (summary)
 

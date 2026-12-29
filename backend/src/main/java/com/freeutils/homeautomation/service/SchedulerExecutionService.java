@@ -112,6 +112,8 @@ public class SchedulerExecutionService {
         }
 
         Scheduler s = schedulerRepository.findById(claimed.schedulerId()).orElse(null);
+        // If the scheduler was deleted (e.g. account deletion) after claim,
+        // never send commands or recreate scheduler/history rows.
         if (s == null) return;
 
         Instant occurrenceAt = claimed.occurrenceAt();
@@ -185,7 +187,8 @@ public class SchedulerExecutionService {
     private void repairInterrupted(Long schedulerId, Instant occurrenceAt,
                                   SchedulerExecutionHistory existing, Instant now) {
         transactionTemplate.executeWithoutResult(status -> {
-            Scheduler fresh = schedulerRepository.findById(schedulerId).orElseThrow();
+            Scheduler fresh = schedulerRepository.findById(schedulerId).orElse(null);
+            if (fresh == null) return; // scheduler deleted (e.g. account deletion)
             fresh.setLastRunAt(now);
             fresh.setClaimedAt(null);
             if (fresh.getRepeatType() == RepeatType.ONCE) {
@@ -210,7 +213,8 @@ public class SchedulerExecutionService {
 
     private void finalizeSkipped(Scheduler s, Instant occurrenceAt, Instant now) {
         transactionTemplate.executeWithoutResult(status -> {
-            Scheduler fresh = schedulerRepository.findById(s.getId()).orElseThrow();
+            Scheduler fresh = schedulerRepository.findById(s.getId()).orElse(null);
+            if (fresh == null) return; // scheduler deleted (e.g. account deletion)
             fresh.setLastRunAt(now);
             fresh.setClaimedAt(null);
             if (fresh.getRepeatType() == RepeatType.ONCE) {
@@ -225,7 +229,8 @@ public class SchedulerExecutionService {
 
             SchedulerExecutionHistory h = historyRepository
                     .findBySchedulerIdAndOccurrenceAt(s.getId(), occurrenceAt)
-                    .orElseThrow(() -> new IllegalStateException("Pending history row missing"));
+                    .orElse(null);
+            if (h == null) return; // history removed (e.g. account deletion)
             h.setExecutedAt(now);
             h.setStatus(SchedulerExecutionHistory.Status.SKIPPED);
             h.setDeviceResults("[]");
@@ -237,7 +242,8 @@ public class SchedulerExecutionService {
     private void finalizeExecution(Long schedulerId, Instant occurrenceAt, Instant now,
                                   List<DeviceOutcome> outcomes) {
         transactionTemplate.executeWithoutResult(status -> {
-            Scheduler fresh = schedulerRepository.findById(schedulerId).orElseThrow();
+            Scheduler fresh = schedulerRepository.findById(schedulerId).orElse(null);
+            if (fresh == null) return; // scheduler deleted (e.g. account deletion)
             fresh.setLastRunAt(now);
             fresh.setClaimedAt(null);
 
@@ -264,7 +270,8 @@ public class SchedulerExecutionService {
 
             SchedulerExecutionHistory h = historyRepository
                     .findBySchedulerIdAndOccurrenceAt(schedulerId, occurrenceAt)
-                    .orElseThrow(() -> new IllegalStateException("Pending history row missing"));
+                    .orElse(null);
+            if (h == null) return; // history removed (e.g. account deletion)
             h.setExecutedAt(now);
             h.setStatus(execStatus);
             h.setDeviceResults(toJson(outcomes));

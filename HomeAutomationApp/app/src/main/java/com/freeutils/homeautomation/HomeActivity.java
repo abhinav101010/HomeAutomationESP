@@ -63,6 +63,17 @@ public class HomeActivity extends AppCompatActivity implements MainNavigationHos
         toggle.syncState();
         navigationView.setNavigationItemSelectedListener(this);
 
+        // Style the destructive Delete Account drawer item distinctly.
+        android.view.MenuItem deleteAccountItem = navigationView.getMenu().findItem(R.id.nav_delete_account);
+        if (deleteAccountItem != null) {
+            int destructiveRed = androidx.core.content.ContextCompat.getColor(this, R.color.chip_offline_bg);
+            android.text.SpannableString redTitle =
+                    new android.text.SpannableString(getString(R.string.delete_account));
+            redTitle.setSpan(new android.text.style.ForegroundColorSpan(destructiveRed),
+                    0, redTitle.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            deleteAccountItem.setTitle(redTitle);
+        }
+
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -101,6 +112,8 @@ public class HomeActivity extends AppCompatActivity implements MainNavigationHos
             openAddDevice();
         } else if (id == R.id.nav_change_password) {
             startActivity(new Intent(this, ChangePasswordActivity.class));
+        } else if (id == R.id.nav_delete_account) {
+            startActivity(new Intent(this, DeleteAccountActivity.class));
         } else if (id == R.id.nav_logout) {
             authRepository.logout();
             navigateToLogin();

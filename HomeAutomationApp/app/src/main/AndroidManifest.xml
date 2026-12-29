@@ -40,6 +40,10 @@
             android:exported="false"
             android:parentActivityName=".HomeActivity" />
         <activity
+            android:name=".DeleteAccountActivity"
+            android:exported="false"
+            android:parentActivityName=".HomeActivity" />
+        <activity
             android:name=".ResetPasswordActivity"
             android:exported="true"
             android:launchMode="singleTop"

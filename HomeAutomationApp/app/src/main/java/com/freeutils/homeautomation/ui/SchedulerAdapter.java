@@ -116,17 +116,19 @@ public class SchedulerAdapter extends RecyclerView.Adapter<SchedulerAdapter.Sche
 
         private String scheduleSummary(Scheduler scheduler) {
             String time = formatTime(scheduler.getTime());
+            String tz = scheduler.getTimezone();
+            String tzLabel = (tz == null || tz.isEmpty() || "Asia/Kolkata".equals(tz)) ? "IST" : tz;
             switch (scheduler.getRepeatType()) {
                 case "ONCE":
-                    return "Once on " + scheduler.getDate() + " at " + time;
+                    return "Once on " + com.freeutils.homeautomation.util.AppTime.formatDateDisplay(scheduler.getDate()) + " at " + time + " " + tzLabel;
                 case "DAILY":
-                    return "Daily at " + time;
+                    return "Daily at " + time + " " + tzLabel;
                 case "WEEKLY":
-                    return "Weekly (" + dayNames(scheduler.getRepeatDays()) + ") at " + time;
+                    return "Weekly (" + dayNames(scheduler.getRepeatDays()) + ") at " + time + " " + tzLabel;
                 case "CUSTOM":
-                    return "Custom (" + dayNames(scheduler.getRepeatDays()) + ") at " + time;
+                    return "Custom (" + dayNames(scheduler.getRepeatDays()) + ") at " + time + " " + tzLabel;
                 default:
-                    return "Repeats at " + time;
+                    return "Repeats at " + time + " " + tzLabel;
             }
         }
 
@@ -174,16 +176,11 @@ public class SchedulerAdapter extends RecyclerView.Adapter<SchedulerAdapter.Sche
         }
 
         private String formatTime(String value) {
-            if (value == null || value.length() < 5) return "--:--";
-            return value.substring(0, 5);
+            return com.freeutils.homeautomation.util.AppTime.formatTimeDisplay(value);
         }
 
         private String formatTimestamp(String iso) {
-            if (iso == null || iso.isEmpty()) return "-";
-            // Backend sends ISO-8601 UTC (e.g. 2026-01-05T03:30:00Z). Show the first
-            // 19 chars in UTC with a clear suffix; avoids java.time on minSdk 24.
-            String head = iso.length() >= 19 ? iso.substring(0, 19) : iso;
-            return head.replace('T', ' ') + " UTC";
+            return com.freeutils.homeautomation.util.AppTime.formatUtcInstantForDisplay(iso);
         }
     }
 }

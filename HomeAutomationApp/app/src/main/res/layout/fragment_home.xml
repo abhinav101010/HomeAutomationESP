@@ -29,10 +29,12 @@
                 android:textStyle="bold"
                 android:textColor="@color/text_primary" />
 
+            <!-- All three dashboard chips on a single compact horizontal row -->
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <com.google.android.material.chip.Chip
@@ -40,23 +42,38 @@
                     style="@style/Widget.MaterialComponents.Chip.Action"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="12dp"
-                    android:text="0 devices"
+                    android:layout_marginEnd="6dp"
+                    android:text="0 Devices"
                     android:textColor="@color/text_primary"
-                    android:textSize="@dimen/text_stat_value"
+                    android:textSize="@dimen/text_stat_chip"
                     app:chipBackgroundColor="@color/chip_bg"
-                    app:chipCornerRadius="@dimen/stat_chip_corner_radius" />
+                    app:chipCornerRadius="@dimen/stat_chip_corner_radius"
+                    app:chipMinTouchTargetSize="0dp" />
 
                 <com.google.android.material.chip.Chip
-                    android:id="@+id/chipConnectedDevices"
+                    android:id="@+id/chipOnlineDevices"
                     style="@style/Widget.MaterialComponents.Chip.Action"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="0 connected"
-                    android:textColor="@color/text_primary"
-                    android:textSize="@dimen/text_stat_value"
-                    app:chipBackgroundColor="@color/chip_bg"
-                    app:chipCornerRadius="@dimen/stat_chip_corner_radius" />
+                    android:layout_marginEnd="6dp"
+                    android:text="Online: 0"
+                    android:textColor="@android:color/white"
+                    android:textSize="@dimen/text_stat_chip"
+                    app:chipBackgroundColor="@color/chip_online_bg"
+                    app:chipCornerRadius="@dimen/stat_status_chip_corner_radius"
+                    app:chipMinTouchTargetSize="0dp" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipOfflineDevices"
+                    style="@style/Widget.MaterialComponents.Chip.Action"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Offline: 0"
+                    android:textColor="@android:color/white"
+                    android:textSize="@dimen/text_stat_chip"
+                    app:chipBackgroundColor="@color/chip_offline_bg"
+                    app:chipCornerRadius="@dimen/stat_status_chip_corner_radius"
+                    app:chipMinTouchTargetSize="0dp" />
             </LinearLayout>
 
             <!-- Sort direction for pinned and unpinned device groups -->

@@ -9,6 +9,7 @@ import com.freeutils.homeautomation.network.dto.AuthResponse;
 import com.freeutils.homeautomation.network.dto.LoginRequest;
 import com.freeutils.homeautomation.network.dto.RegisterRequest;
 import com.freeutils.homeautomation.network.dto.ChangePasswordRequest;
+import com.freeutils.homeautomation.network.dto.DeleteAccountRequest;
 import com.freeutils.homeautomation.network.dto.ForgotPasswordRequest;
 import com.freeutils.homeautomation.network.dto.ResetPasswordRequest;
 import com.freeutils.homeautomation.util.SessionManager;
@@ -166,6 +167,36 @@ public class AuthRepository {
             // Never block local logout on network/API errors.
         }
         sessionManager.clear();
+    }
+
+    /**
+     * Permanently deletes the authenticated user's account and all server-side data.
+     * Requires the current account password in the request body (never in URL/query).
+     * Local session and local caches are only cleared when the server confirms success.
+     */
+    public void deleteAccount(String currentPassword, ApiCallback<String> callback) {
+        apiService.deleteAccount(new DeleteAccountRequest(currentPassword))
+                .enqueue(new Callback<ApiResponse<Void>>() {
+                    @Override
+                    public void onResponse(Call<ApiResponse<Void>> call, Response<ApiResponse<Void>> response) {
+                        if (response.isSuccessful()) {
+                            ApiResponse<Void> body = response.body();
+                            if (body != null && body.isSuccess()) {
+                                callback.onSuccess(messageFromBody(body,
+                                        "Your account and associated data have been permanently deleted."));
+                                return;
+                            }
+                            callback.onError(messageFromBody(body, "Account deletion failed. Please try again."));
+                            return;
+                        }
+                        callback.onError(messageFromError(response, "Account deletion failed. Please try again."));
+                    }
+
+                    @Override
+                    public void onFailure(Call<ApiResponse<Void>> call, Throwable t) {
+                        callback.onError(networkMessage(t));
+                    }
+                });
     }
 
     private String messageFromBody(ApiResponse<?> body, String fallback) {

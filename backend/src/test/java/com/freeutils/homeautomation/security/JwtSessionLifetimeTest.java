@@ -185,7 +185,7 @@ class JwtSessionLifetimeTest {
     @Test
     void logoutWithoutAuthenticatedPrincipalReturnsUnauthorized() throws Exception {
         AuthService mockAuthService = mock(AuthService.class);
-        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new AuthController(mockAuthService))
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new AuthController(mockAuthService, mock(com.freeutils.homeautomation.service.AccountDeletionService.class)))
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

@@ -18,6 +18,8 @@
     <dimen name="header_padding_vertical">12dp</dimen>
     <dimen name="header_padding_horizontal">20dp</dimen>
     <dimen name="stat_chip_corner_radius">12dp</dimen>
+    <dimen name="stat_status_chip_corner_radius">24dp</dimen>
+    <dimen name="text_stat_chip">13sp</dimen>
     <dimen name="stat_chip_padding_vertical">8dp</dimen>
     <dimen name="stat_chip_padding_horizontal">16dp</dimen>
 

@@ -21,11 +21,12 @@ public class AuthInterceptor implements Interceptor {
         Request original = chain.request();
         String path = original.url().encodedPath();
 
-        // Attach JWT to authenticated auth endpoints (logout, change-password), but not to
-        // public auth endpoints (login/register/forgot/reset).
+        // Attach JWT to authenticated auth endpoints (logout, change-password, delete-account),
+        // but not to public auth endpoints (login/register/forgot/reset).
         if (path.startsWith("/api/auth/")
                 && !path.equals("/api/auth/logout")
-                && !path.equals("/api/auth/change-password")) {
+                && !path.equals("/api/auth/change-password")
+                && !path.equals("/api/auth/account")) {
             return chain.proceed(original);
         }
 
