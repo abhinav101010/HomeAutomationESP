@@ -12,6 +12,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Locale;
+
 @Service
 public class AuthService {
 
@@ -47,8 +49,12 @@ public class AuthService {
     }
 
     public AuthResponse login(LoginRequest request) {
-        String phone = request.getPhone().trim();
-        User user = userRepository.findByPhone(phone)
+        String identifier = request.getPhone() == null ? "" : request.getPhone().trim();
+        // Registered phone number or email; both are unique. Always use the same
+        // generic failure for unknown accounts and wrong passwords.
+        User user = (identifier.contains("@")
+                ? userRepository.findByEmailIgnoreCase(identifier.toLowerCase(Locale.ROOT))
+                : userRepository.findByPhone(identifier))
                 .orElseThrow(() -> new BadCredentialsException("Invalid credentials"));
 
         if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {

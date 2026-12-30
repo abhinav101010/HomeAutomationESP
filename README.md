@@ -665,6 +665,8 @@ All `/api/devices/**` endpoints require JWT auth (`Authorization: Bearer <token>
 - Deletes in a single transaction (FK-safe order): scheduler execution history, scheduler-device links, schedulers (disabled first so concurrent runs are skipped), password reset tokens, the user's owned devices, and the user row.
 - After commit, active Netty TCP sessions for the user's devices are closed and evicted; the deleted user's JWTs no longer authenticate and reset links are invalidated.
 - Android entry point: drawer **Delete Account** (warning → current-password reauthentication → confirmation dialog). Local session and pin/sort preferences are cleared **only** after confirmed server success, then navigates to Login.
+- Public webpage entry point: [`web/delete-account.php`](web/delete-account.php) → upload as `delete-account.php` on `https://privacypolicies.freeutils.store`. It calls `POST /api/auth/login` (with the registered phone number **or** email in the `phone` field) and then `DELETE /api/auth/account` with the JWT and current password. Credentials and JWT stay in browser memory only, and success is shown only after backend confirmation.
+- CORS is restricted to the exact origin `https://privacypolicies.freeutils.store` on `/api/auth/login` and `/api/auth/account` only (`config/CorsConfig.java`); no wildcard origins and no credentialed CORS. `AuthRateLimiter` applies best-effort per-IP/per-identifier login limits and per-IP/per-user deletion limits (returns HTTP 429). For multi-instance deployments, enforce equivalent limits at the reverse proxy/edge.
 - Data handling and deletion details are documented in [`docs/PRIVACY_POLICY.md`](docs/PRIVACY_POLICY.md).
 
 ### Request/response shapes (summary)
@@ -684,9 +686,11 @@ Response: API envelope with `success`, `message`, `data` (`null` on success).
 
 #### Login (`POST /api/auth/login`)
 
+The `phone` field accepts either the registered phone number or the registered email address (Android sends the phone number; the deletion webpage accepts either):
+
 ```json
 {
-  "identifier": "user@example.com",
+  "phone": "user@example.com",
   "password": "strong-password"
 }
 ```

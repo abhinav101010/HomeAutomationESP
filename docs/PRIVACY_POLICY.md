@@ -1,6 +1,6 @@
 # SmartGhar Privacy Policy (Project Reference)
 
-> This file documents how the SmartGhar (HomeAutomationESP) application and backend handle user data in source, including the self-service account deletion feature. Replace or host this document with your published privacy-policy URL before Play Store submission if you have a hosted policy page.
+> This file documents how the SmartGhar (HomeAutomationESP) application and backend handle user data in source, including the self-service account deletion features (in-app and public webpage). Replace or host this document with your published privacy-policy URL before Play Store submission if you have a hosted policy page.
 
 ## 1. Data stored by the service
 
@@ -24,16 +24,17 @@
 
 ## 4. Self-service account and data deletion
 
-Users can permanently delete their account and all server-side data associated with it from inside the Android app:
+Users can permanently delete their account and the server-side data associated with it in either of two ways:
 
-**Navigation drawer → Delete Account**
+- **Android app:** Navigation drawer → **Delete Account**
+- **Public webpage:** [`https://privacypolicies.freeutils.store/delete-account.php`](https://privacypolicies.freeutils.store/delete-account.php)
 
-The flow requires:
+Both flows require:
 1. Reviewing a warning explaining exactly what is deleted and that the action is irreversible.
-2. Entering the account's **current password** (reauthentication).
-3. Confirming a checkbox acknowledging permanence and approving a **final confirmation dialog**.
+2. Entering the account's registered **phone number or email** (webpage) and the account's **current password** (reauthentication).
+3. Approving an explicit **final confirmation dialog** before anything is submitted.
 
-The app calls `DELETE /api/auth/account` with the password in the JSON request body and the user's JWT in the `Authorization` header. The backend identifies the user **only** from the authenticated JWT principal (never from client-supplied user IDs) and verifies the password against the stored BCrypt hash.
+Both clients reuse the existing backend APIs: `POST /api/auth/login` (to obtain a short-lived JWT) followed by `DELETE /api/auth/account` with the current password in the JSON body and the JWT in the `Authorization` header. The backend identifies the user **only** from the authenticated JWT principal (never from client-supplied user IDs) and verifies the password against the stored BCrypt hash. The webpage keeps the password and JWT in browser memory only: it never stores them in localStorage, sessionStorage, cookies, or URLs, never sends them to the webpage host, and never logs them. The backend only permits cross-origin calls from `https://privacypolicies.freeutils.store` on those two endpoints and applies rate limits to login and deletion attempts.
 
 ### On confirmed server success
 
@@ -50,13 +51,15 @@ The app calls `DELETE /api/auth/account` with the password in the JSON request b
   - Any future reconnect, ESP HTTP config poll, or scheduler trigger fails authentication because the device rows no longer exist.
   - Previously issued JWTs immediately stop authenticating because the user record no longer exists (`JwtAuthenticationFilter` checks the user in the database).
   - Previously issued password-reset links no longer work because their tokens were deleted.
-- **Android local data:**
-  - Session token and user profile are cleared from encrypted SharedPreferences.
-  - Pin and sort preferences are cleared from SharedPreferences.
-  - The password field is cleared and the user is returned to the Login screen with the task back stack cleared.
+- **Client-side after confirmation:**
+  - Android: session token and user profile are cleared from encrypted SharedPreferences; pin and sort preferences are cleared from SharedPreferences; the password field is cleared and the user is returned to the Login screen with the task back stack cleared.
+  - Webpage: password input, temporary in-memory credentials/JWT, and form fields are cleared; a permanent-deletion confirmation message is displayed with a Home link.
+
+Data belonging to other users is never deleted. Routine operational records outside the application database — such as web-server/reverse-proxy access logs, application error logs, and scheduled database backups — may retain transient request metadata (for example, an IP address, timestamp, and endpoint path) until they rotate or expire; they do not contain passwords or JWTs, and they are not used to restore an account.
 
 ### On failure or cancellation
 
 - If the password is wrong, the session is unauthenticated, or a database/network error occurs, the database transaction rolls back and **nothing is deleted**.
 - The Android session, local pins, and local settings are **not** cleared unless the server confirms success.
-- The password field is cleared and the user can correct their password and retry, or leave the screen without deleting anything.
+- The password field is cleared on both clients, and the user can correct their password and retry, or leave without deleting anything.
+- On the webpage, success is reported **only** after the backend confirms `success: true` for the deletion. If the response is lost, times out, or is unexpected, the page explicitly states that the deletion status is **not confirmed** and advises waiting and checking sign-in rather than immediately resubmitting (no automatic retry of a potentially completed deletion).

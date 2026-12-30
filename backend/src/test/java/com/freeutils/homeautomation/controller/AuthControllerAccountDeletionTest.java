@@ -26,7 +26,11 @@ class AuthControllerAccountDeletionTest {
     private final AccountDeletionService deletionService = mock(AccountDeletionService.class);
 
     private MockMvc mockMvc() {
-        return MockMvcBuilders.standaloneSetup(new AuthController(authService, deletionService))
+        return mockMvc(new com.freeutils.homeautomation.service.AuthRateLimiter());
+    }
+
+    private MockMvc mockMvc(com.freeutils.homeautomation.service.AuthRateLimiter limiter) {
+        return MockMvcBuilders.standaloneSetup(new AuthController(authService, deletionService, limiter))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setCustomArgumentResolvers(new org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver())
                 .build();
@@ -124,5 +128,25 @@ class AuthControllerAccountDeletionTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"password\":\"again\"}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void repeatedDeleteAttemptsAreRateLimited() throws Exception {
+        UserPrincipal principal = new UserPrincipal(55L, "9876543215", "Test User");
+        MockMvc mvc = mockMvc(new com.freeutils.homeautomation.service.AuthRateLimiter());
+        for (int i = 0; i < 5; i++) {
+            mvc.perform(delete("/api/auth/account")
+                            .with(securityContext(principal))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"password\":\"secret\"}"))
+                    .andExpect(status().isOk());
+        }
+        mvc.perform(delete("/api/auth/account")
+                        .with(securityContext(principal))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"password\":\"secret\"}"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.message").value("Too many attempts. Please try again later."));
+        verify(deletionService, org.mockito.Mockito.times(5)).deleteAccount(55L, "secret");
     }
 }
