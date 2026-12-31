@@ -1,6 +1,9 @@
 package com.freeutils.homeautomation.network.dto;
 
+import com.google.gson.annotations.SerializedName;
+
 public class SchedulerStatusRequest {
+    @SerializedName("enabled")
     private boolean enabled;
 
     public SchedulerStatusRequest() {

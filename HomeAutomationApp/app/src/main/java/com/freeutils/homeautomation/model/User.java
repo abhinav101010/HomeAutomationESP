@@ -1,9 +1,15 @@
 package com.freeutils.homeautomation.model;
 
+import com.google.gson.annotations.SerializedName;
+
 public class User {
+    @SerializedName("id")
     private long id;
+    @SerializedName("name")
     private String name;
+    @SerializedName("phone")
     private String phone;
+    @SerializedName("email")
     private String email;
 
     public User() {

@@ -1,16 +1,24 @@
 package com.freeutils.homeautomation.model;
 
+import com.google.gson.annotations.SerializedName;
+
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.List;
 
 /** One execution of a scheduler (idempotent per occurrence). */
 public class SchedulerExecutionHistory implements Serializable {
+    @SerializedName("id")
     private long id;
+    @SerializedName("occurrenceAt")
     private String occurrenceAt;
+    @SerializedName("executedAt")
     private String executedAt;
+    @SerializedName("status")
     private String status; // SUCCESS, PARTIAL, FAILED, SKIPPED
+    @SerializedName("failureReason")
     private String failureReason;
+    @SerializedName("deviceResults")
     private List<SchedulerDeviceResult> deviceResults = new ArrayList<>();
 
     public SchedulerExecutionHistory() {

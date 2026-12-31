@@ -1,7 +1,11 @@
 package com.freeutils.homeautomation.network.dto;
 
+import com.google.gson.annotations.SerializedName;
+
 public class RelayCommandRequest {
+    @SerializedName("relay")
     private Integer relay;
+    @SerializedName("state")
     private String state;
 
     public RelayCommandRequest(Integer relay, String state) {

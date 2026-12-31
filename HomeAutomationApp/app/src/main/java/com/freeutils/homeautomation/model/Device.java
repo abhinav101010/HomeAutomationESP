@@ -1,14 +1,23 @@
 package com.freeutils.homeautomation.model;
 
+import com.google.gson.annotations.SerializedName;
+
 import java.io.Serializable;
 
 public class Device implements Serializable {
+    @SerializedName("id")
     private long id;
+    @SerializedName("name")
     private String name;
+    @SerializedName("uniqueId")
     private String uniqueId;
+    @SerializedName("ssid")
     private String ssid;
+    @SerializedName("wifiPassword")
     private String wifiPassword;
+    @SerializedName("status")
     private String status;
+    @SerializedName("online")
     private boolean online; // computed live by backend (TCP authenticated session present)
     private boolean pinned; // UI-side only; never sent to the server
 

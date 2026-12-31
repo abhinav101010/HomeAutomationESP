@@ -200,49 +200,19 @@ public class AuthRepository {
     }
 
     private String messageFromBody(ApiResponse<?> body, String fallback) {
-        if (body != null && body.getMessage() != null && !body.getMessage().trim().isEmpty()) {
-            return body.getMessage();
-        }
-        return fallback;
+        return com.freeutils.homeautomation.network.ApiErrorParser.messageFromBody(body, fallback);
     }
 
     private String messageFromError(Response<?> response, String fallback) {
-        try {
-            if (response.errorBody() != null) {
-                String errorJson = response.errorBody().string();
-                if (errorJson != null && !errorJson.trim().isEmpty()) {
-                    ApiResponse<?> errorResponse = gson.fromJson(errorJson, ApiResponse.class);
-                    if (errorResponse != null && errorResponse.getMessage() != null
-                            && !errorResponse.getMessage().trim().isEmpty()) {
-                        return errorResponse.getMessage();
-                    }
-                }
-            }
-        } catch (IOException | JsonSyntaxException ignored) {
-            // Fall back to a generic message when the error body is missing/malformed.
-        }
-
-        if (response.code() == 401) {
-            return "Unauthorized. Please login again.";
-        }
-        if (response.code() == 403) {
-            return "Access denied.";
-        }
-        if (response.code() == 404) {
-            return "Requested resource was not found.";
-        }
-        return fallback;
+        return com.freeutils.homeautomation.network.ApiErrorParser.messageFromError(
+                response, gson, fallback,
+                "Unauthorized. Please login again.",
+                "Access denied.",
+                "Requested resource was not found.");
     }
 
     private String networkMessage(Throwable t) {
-        if (t instanceof IOException) {
-            String msg = t.getMessage();
-            if (msg != null && msg.toLowerCase().contains("timeout")) {
-                return "Request timed out. Please check your connection and try again.";
-            }
-            return "Network error. Please check your connection.";
-        }
-        return "Unexpected error. Please try again.";
+        return com.freeutils.homeautomation.network.ApiErrorParser.networkMessage(t);
     }
 
     private String safe(String value) {

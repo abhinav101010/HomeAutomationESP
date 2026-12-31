@@ -2,12 +2,20 @@ package com.freeutils.homeautomation.network.dto;
 
 /** Parsed relay-command response data. Backend persists status before delivery,
  *  so a response body with a valid status is authoritative for local UI state. */
+import com.google.gson.annotations.SerializedName;
+
 public class RelayCommandResult {
+    @SerializedName("message")
     private final String message;
+    @SerializedName("status")
     private final String status;
+    @SerializedName("deviceOnline")
     private final boolean deviceOnline;
+    @SerializedName("queued")
     private final boolean queued;
+    @SerializedName("sent")
     private final boolean sent;
+    @SerializedName("acknowledged")
     private final boolean acknowledged;
 
     public RelayCommandResult(String message, String status, boolean deviceOnline,

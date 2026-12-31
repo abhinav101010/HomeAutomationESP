@@ -8,15 +8,26 @@ import java.util.List;
  * (0=D1, 1=D4, 2=D6, 3=D7; "1"=ON, "0"=OFF), {@code repeatDays} uses
  * 1=Mon .. 7=Sun (WEEKLY/CUSTOM only), {@code deviceIds} are owned device ids.
  */
+import com.google.gson.annotations.SerializedName;
+
 public class SchedulerRequest {
+    @SerializedName("name")
     private String name;
+    @SerializedName("time")
     private String time;
+    @SerializedName("date")
     private String date;
+    @SerializedName("timezone")
     private String timezone;
+    @SerializedName("repeatType")
     private String repeatType;
+    @SerializedName("repeatDays")
     private List<Integer> repeatDays;
+    @SerializedName("relayStates")
     private String relayStates;
+    @SerializedName("deviceIds")
     private List<Long> deviceIds;
+    @SerializedName("enabled")
     private Boolean enabled = true;
 
     public SchedulerRequest() {

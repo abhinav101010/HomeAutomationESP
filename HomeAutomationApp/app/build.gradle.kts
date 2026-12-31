@@ -12,12 +12,12 @@ android {
         applicationId = "com.freeutils.homeautomation"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 3
+        versionName = "1.0.2"
 
         // Default for Android emulator connecting to backend on host machine.
         // Override for a real device, e.g. http://192.168.1.10:8080/
-        buildConfigField("String", "BASE_URL", "\"https://64.227.137.101/\"")
+        buildConfigField("String", "BASE_URL", "\"https://homeautomationesp.freeutils.store/\"")
 
         // HTTPS host/path used by emailed reset links (Android App Links). Must match backend PASSWORD_RESET_BASE_URL.
         manifestPlaceholders["resetPasswordHost"] = "64.227.137.101"
@@ -28,9 +28,14 @@ android {
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("debug")
+            // Full-app R8 optimisation (AGP 9 default packageScope "**").
+            // Do not use partial packageScope here: scoping R8 to androidx/kotlin/kotlinx
+            // repackages Kotlin stdlib multifile part classes to the unnamed package while
+            // their package-private superclasses stay in kotlin.text/kotlin.collections,
+            // causing IllegalAccessError during OkHttp static initialisation at startup.
             optimization {
                 enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
         }
     }

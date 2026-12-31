@@ -1,12 +1,18 @@
 package com.freeutils.homeautomation.model;
 
+import com.google.gson.annotations.SerializedName;
+
 import java.io.Serializable;
 
 /** Per-device result for one scheduler execution (history detail). */
 public class SchedulerDeviceResult implements Serializable {
+    @SerializedName("deviceId")
     private long deviceId;
+    @SerializedName("deviceName")
     private String deviceName;
+    @SerializedName("status")
     private String status; // SUCCESS, OFFLINE, FAILED
+    @SerializedName("message")
     private String message;
 
     public SchedulerDeviceResult() {

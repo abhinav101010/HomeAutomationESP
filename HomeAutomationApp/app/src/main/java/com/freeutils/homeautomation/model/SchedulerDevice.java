@@ -1,12 +1,18 @@
 package com.freeutils.homeautomation.model;
 
+import com.google.gson.annotations.SerializedName;
+
 import java.io.Serializable;
 
 /** A device selected by a scheduler (no credentials/keys). */
 public class SchedulerDevice implements Serializable {
+    @SerializedName("id")
     private long id;
+    @SerializedName("name")
     private String name;
+    @SerializedName("uniqueId")
     private String uniqueId;
+    @SerializedName("online")
     private boolean online;
 
     public SchedulerDevice() {

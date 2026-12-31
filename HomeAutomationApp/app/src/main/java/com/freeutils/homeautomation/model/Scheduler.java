@@ -1,5 +1,7 @@
 package com.freeutils.homeautomation.model;
 
+import com.google.gson.annotations.SerializedName;
+
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.List;
@@ -12,20 +14,35 @@ import java.util.List;
  * ("1"=ON, "0"=OFF). Timestamps are ISO-8601 strings as returned by the API.
  */
 public class Scheduler implements Serializable {
+    @SerializedName("id")
     private long id;
+    @SerializedName("name")
     private String name;
+    @SerializedName("time")
     private String time;
+    @SerializedName("date")
     private String date;
+    @SerializedName("timezone")
     private String timezone;
+    @SerializedName("repeatType")
     private String repeatType; // ONCE, DAILY, WEEKLY, CUSTOM
+    @SerializedName("repeatDays")
     private List<Integer> repeatDays = new ArrayList<>();
+    @SerializedName("relayStates")
     private String relayStates;
+    @SerializedName("enabled")
     private boolean enabled;
+    @SerializedName("completed")
     private boolean completed;
+    @SerializedName("nextRunAt")
     private String nextRunAt;
+    @SerializedName("lastRunAt")
     private String lastRunAt;
+    @SerializedName("devices")
     private List<SchedulerDevice> devices = new ArrayList<>();
+    @SerializedName("createdAt")
     private String createdAt;
+    @SerializedName("updatedAt")
     private String updatedAt;
 
     public Scheduler() {

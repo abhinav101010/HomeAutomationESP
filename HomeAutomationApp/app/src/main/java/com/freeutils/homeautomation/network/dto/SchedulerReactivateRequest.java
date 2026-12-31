@@ -1,8 +1,13 @@
 package com.freeutils.homeautomation.network.dto;
 
+import com.google.gson.annotations.SerializedName;
+
 public class SchedulerReactivateRequest {
+    @SerializedName("date")
     private String date;
+    @SerializedName("time")
     private String time;
+    @SerializedName("timezone")
     private String timezone;
 
     public SchedulerReactivateRequest() {
